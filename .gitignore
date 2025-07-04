@@ -1,4 +1,4 @@
-
+**/Data
 **/*.pt
 **/checkpoints
 **/wget-log
@@ -8,6 +8,11 @@
 **/*.tar.gz
 **/playground
 **/wandb
+**/swanlab
+**/logs
+**/History
+**/models
+**/records
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

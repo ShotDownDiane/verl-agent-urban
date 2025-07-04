@@ -768,9 +768,10 @@ class RayPPOTrainer:
             # success rate
             for k in test_batch.non_tensor_batch.keys():
                 if 'success_rate' in k:
-                    if k not in success_rate_dict:
-                        success_rate_dict[k] = []
-                    success_rate_dict[k].append(test_batch.non_tensor_batch[k][0])
+                    _k = k.replace('success_rate_', '')
+                    if _k not in success_rate_dict:
+                        success_rate_dict[_k] = []
+                    success_rate_dict[_k].append(test_batch.non_tensor_batch[k][0])
                     # all success_rate should be the same
                     for i in range(1, len(test_batch.non_tensor_batch[k])):
                         assert test_batch.non_tensor_batch[k][0] == test_batch.non_tensor_batch[k][i], f'not all success_rate are the same, 0: {test_batch.non_tensor_batch[k][0]}, {i}: {test_batch.non_tensor_batch[k][i]}'
