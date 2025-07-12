@@ -1,0 +1,7 @@
+{
+  "task_description": "Design a routing strategy to navigate a road network by analyzing traffic conditions and route lengths. For each candidate road, evaluate its congestion level, the shortest route length to the destination, and the congestion levels of its directly connected roads (including 1-hop and 2-hop neighbors).",
+  "data_schema": "- congestion_level: The severity of congestion on a road (higher values indicate worse congestion).\n- shortest_route_length: The shortest distance from the candidate road to the destination.\n- connected_road_congestion_level: The average congestion level of roads directly connected to the candidate road within 1-hop and 2-hop distance.",
+  "domain_knowledge": "- The primary objective is to minimize the vehicle's total travel time.\n- High-congestion roads should generally be avoided, even if they offer shorter routes.\n- You can ONLY select ONE road.",
+  "task_target": "determine the optimal road to enter next to minimize travel time and efficiently reach the destination.",
+  "task_output_type": "decision"
+}

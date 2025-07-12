@@ -1,1 +1,1 @@
-from alfworld.info import *
+from .info import *

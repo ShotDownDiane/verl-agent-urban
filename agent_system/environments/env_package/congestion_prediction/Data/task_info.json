@@ -1,0 +1,7 @@
+{
+  "task_description": "You are analyzing traffic congestion in a road network of Beijing, China. Given a target road and its nearby neighboring roads, along with time-stamped traffic conditions for each, perform a congestion analysis.",
+  "data_schema": "- Target road: The road for which congestion patterns need to be analyzed.\n- Nearby roads: Roads within up to two hops from the target road.\n- speed_limit: Speed limit on the road, with levels from 1 (lowest) to 4 (highest).\n- congestion_level: A series of congestion levels (from 0 to 4, where 4 is the highest) recorded at specific times during the day.\n- congestion_level_in_past_3_days: Historical time-series data of congestion levels over the past three days, recorded at specific time intervals.\n- Connectivity: A list of tuples in the format (road_1, road_2, distance), defining directed connections between roads with the specified distance in m.",
+  "domain_knowledge": "- You need to analyze the congestion time-series data and discover any potential patterns.\n- You need to consider the spatial correlation among neighboring roads, where closer roads may impact the target road more strongly.\n- Use your reasoning skill to solve this problem. DO NOT write any code or algorithms.",
+  "task_target": "determine the most likely traffic congestion conditions on the target road at every 5-minute interval over the next hour.",
+  "task_output_type": "prediction"
+}

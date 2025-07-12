@@ -120,8 +120,50 @@ class EnvironmentManagerBase:
             batch_item = total_batch_list[batch_idx][i]
             if batch_item['active_masks']:
                 info = total_infos[batch_idx][i]
-                won_value = float(info['won'])
-                success['success_rate'].append(won_value)
+                won_value = 0
+                if self.env_name=="poi_placement":
+                    won_value = info['benefit_info']['score']
+                    won_value1 = info['benefit_info']['cov']
+                    won_value2 = info['benefit_info']['cos']
+                    won_value3 = info['benefit_info']['wat']
+                    won_value4 = info['benefit_info']['tra']
+                    won_value5 = info['benefit_info']['chg']
+                    success['success_rate'].append(won_value)
+                    success['success_rate_coverage'].append(won_value1)
+                    success['success_rate_cost'].append(won_value2)
+                    success['success_rate_waiting_time'].append(won_value3)
+                    success['success_rate_travel_time'].append(won_value4)
+                    success['success_rate_charging_time'].append(won_value5)
+                elif self.env_name == "road_planning":
+                    won_value = info['num_roads']
+                    won_value1 = info['avg_dist']
+                    won_value2 = info['cost']
+                    success['success_rate'].append(won_value)
+                    success['success_rate_avg_dist'].append(won_value1)
+                    success['success_rate_cost'].append(won_value2)
+                elif self.env_name == "urban_planning":
+                    won_value = int(info['won'])
+                    won_value1 = info["service"]
+                    won_value2 = info["greenness"]
+                    success['success_rate'].append(won_value)
+                    success['success_rate_service'].append(won_value1)
+                    success['success_rate_greenness'].append(won_value2)
+                elif self.env_name == "route_planning":
+                    won_value = int(info['average_travel_time'])
+                    won_value1 = int(info['arrived_vehicles'])
+                    success['success_rate'].append(won_value)
+                    success['success_rate_average_travel_time'].append(won_value)
+                    success['success_rate_arrived_vehicles'].append(won_value1)
+                elif self.env_name == "traffic_signal":
+                    won_value = int(info['att'])
+                    won_value1 = int(info['awt'])
+                    won_value2 = int(info['aql'])
+                    success['success_rate'].append(won_value)
+                    success['success_rate_average_travel_time'].append(won_value)
+                    success['success_rate_averaget_waiting_time'].append(won_value1)
+                    success['success_rate_averaget_queue_length'].append(won_value2)
+                else:
+                    success['success_rate'].append(won_value)
                 return
             
     def save_image(self, image, step):

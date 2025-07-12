@@ -1,0 +1,7 @@
+<configuration>
+    <input>
+        <net-file value="Manhattan.net.xml"/>
+        <route-files value="Manhattan_od_0.01.rou.alt.xml"/>
+        <additional-files value="Manhattan.poly.xml"/>
+    </input>
+</configuration>

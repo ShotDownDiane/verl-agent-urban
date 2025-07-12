@@ -1,0 +1,7 @@
+{
+  "task_description": "Manage traffic signals at a 12-lane intersection with traffic from north, south, east, and west. Lanes are labeled: NL (North Left), NT (North Through), NR (North Right), SL (South Left), ST (South Through), SR (South Right), EL (East Left), ET (East Through), ER (East Right), WL (West Left), WT (West Through), and WR (West Right). Real-time traffic conditions for each lane are provided; if a lane is not specified, it means no vehicles are currently present.",
+  "data_schema": "- queue: Number of vehicles waiting at the lane for a green signal.\n- move: Number of vehicles currently moving through the lane.\n- wait_time: Average wait time (in minutes) for vehicles in the queue.\n- occupancy: Lane occupancy rate (0 = free-flow, 100% = fully congested).\n- connectivity: A list of tuples in the format (lane_1, lane_2, distance), representing directed connections between lanes with the specified distance in meters. Traffic flows from lane_1 (upstream) to lane_2 (downstream).",
+  "domain_knowledge": "- Prioritize lanes with long queues and the congestion at the target intersection.\n- Ensure smooth traffic flow at the target intersection first, then coordinate with neighboring intersections.\n- Use logical reasoning to determine the best traffic signal activation. DO NOT write any code or algorithms.",
+  "task_target": "determine which traffic signal activation for two lanes at the target intersection would most significantly reduce overall queue length.",
+  "task_output_type": "decision"
+}

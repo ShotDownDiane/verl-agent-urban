@@ -1,7 +1,7 @@
 import gymnasium as gym
 import ray
 import numpy as np
-from gym_cards.envs import Point24Env, EZPointEnv, BlackjackEnv, NumberLineEnv
+from .gym_cards.gym_cards.envs import Point24Env, EZPointEnv, BlackjackEnv, NumberLineEnv
 
 @ray.remote(num_cpus=0.25)
 class GymCardsWorker:

@@ -1,4 +1,4 @@
-from web_agent_site.models.models import (
+from .models import (
     HumanPolicy,
     RandomPolicy,
 )

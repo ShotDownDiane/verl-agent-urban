@@ -1,0 +1,3 @@
+{
+  "template": "## Question\n\nBased on the provided task description, data schema, domain knowledge, provided data, data analysis, and experience, <task_target>. # Actions\n\n<answer_option_form>\n\n## Instruction\n\nYou must first provide your detailed reasoning inside <think> tags. \n And then provide ONLY a valid JSON inside <answer> tags, like:\n{\n\"summary\": \"YOUR_SUMMARY\"\n\"answer\": \"YOUR_CHOSEN_ACTION\"\n}\n IMPORTANT: The <answer> tag must contain only the JSON object, no other text.\nLimit response to 500 words."
+}

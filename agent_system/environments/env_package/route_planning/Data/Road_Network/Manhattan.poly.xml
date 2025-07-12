@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2024-11-18 20:33:53 by Eclipse SUMO polyconvert Version 1.20.0
+<configuration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/polyconvertConfiguration.xsd">
+
+    <input>
+        <net-file value="./Data/Maps/Manhattan.net.xml"/>
+        <osm-files value="./Data/Maps/Manhattan.osm"/>
+    </input>
+
+    <output>
+        <output-file value="./Data/Maps/Manhattan.poly.xml"/>
+    </output>
+
+</configuration>
+-->
+
+<additional xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/additional_file.xsd">
+    <location netOffset="4052.54,8033.44" convBoundary="-0.00,-0.00,9319.16,19577.68" origBoundary="-74.018055,40.701552,-73.907618,40.877841" projParameter="+proj=tmerc +lat_0=40.77390187242861 +lon_0=-73.97009843265616"/>
+
+</additional>
