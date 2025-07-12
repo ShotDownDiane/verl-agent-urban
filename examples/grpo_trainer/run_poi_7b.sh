@@ -1,6 +1,6 @@
 set -x
 ENGINE=${1:-vllm}
-export VLLM_ATTENTION_BACKEND=XFORMERS
+# export VLLM_ATTENTION_BACKEND=XFORMERS
 data_dir=/home/zhangwentao/myspace/verl-agent-urban/data
 train_data_size=16
 val_data_size=16
@@ -22,9 +22,8 @@ python3 -m verl.trainer.main_ppo \
     data.val_files=$data_dir/text/test.parquet \
     data.train_batch_size=$train_data_size \
     data.val_batch_size=$val_data_size \
-    data.max_prompt_length=4096 \
+    data.max_prompt_length=2560 \
     data.max_response_length=1024 \
-    +data.format_prompt="/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/poi_placement/Data/ustbench.jinja" \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
@@ -37,7 +36,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.kl_loss_coef=0.01 \
     actor_rollout_ref.actor.kl_loss_type=low_var_kl \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
-    actor_rollout_ref.actor.fsdp_config.param_offload= \
+    actor_rollout_ref.actor.fsdp_config.param_offload=True \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload=True \
     actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=4 \
     actor_rollout_ref.rollout.tensor_model_parallel_size=2 \
@@ -59,11 +58,13 @@ python3 -m verl.trainer.main_ppo \
     env.rollout.n=$group_size \
     trainer.critic_warmup=0 \
     trainer.logger=['console','swanlab'] \
-    trainer.project_name='verl_agent_poi' \
-    trainer.experiment_name='gigpo_qwen2.5_7b' \
+    trainer.project_name='verl_agent_poi_150' \
+    trainer.experiment_name='grpo_qwen2.5_7b' \
+    trainer.rollout_data_dir=rollout/verl_agent_poi_7B \
+    trainer.validation_data_dir=valid_gen/verl_agent_poi_7B \
     trainer.n_gpus_per_node=4 \
     trainer.nnodes=1 \
-    trainer.save_freq=-1 \
+    trainer.save_freq=50 \
     trainer.test_freq=5 \
-    trainer.total_epochs=15 \
-    trainer.val_before_train=False $@
+    trainer.total_epochs=150 \
+    trainer.val_before_train=True $@

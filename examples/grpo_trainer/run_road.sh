@@ -62,6 +62,8 @@ python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','swanlab'] \
     trainer.project_name=verl_agent_road \
+    trainer.rollout_data_dir=rollout/verl_agent_road_1.5B \
+    trainer.validation_data_dir=valid_gen/verl_agent_road_1.5B \
     trainer.experiment_name='grpo_qwen2.5_1.5b' \
     trainer.n_gpus_per_node=4 \
     trainer.nnodes=1 \
