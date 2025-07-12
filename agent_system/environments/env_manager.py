@@ -760,7 +760,7 @@ def make_envs(config):
 
 
 if __name__ == "__main__":
-    env_name = "route_planning"  # Change this to test different environments
+    env_name = "traffic_signal"  # Change this to test different environments
     if env_name == "gym_cards":
         # Test GymCardEnvironmentManager
         env_num = 1
@@ -1007,20 +1007,22 @@ To determine the most suitable location for the new green region, we need to con
         for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
-            for i in range(10):
+            print(obs['text'][0])
+            for i in range(64):
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
-                print("obs: ", obs)
-                random_actions = ["""<think>
+                # action = input("Please enter something: ") # replace with valid actions
+                action = "ETWT"
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
 To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
 </think>
-<answer>
-{
-"summary": "Feasible region 5 is the most suitable location for the new green region because it is directly connected to residential regions 13 and 14, which are within a closer distance (204.68m and 499.01m, respectively). Additionally, it is connected to other important regions like school region 3, school region 5, and office region 0, which are beneficial for accessibility.",
-"answer": "ETWT"
-}
-</answer>""" for i in range(len(obs['text']))]
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
                 obs, rewards, dones, infos = env_manager.step(random_actions)
-
+                print(obs['text'][0])
+                print(rewards)
                 if np.array(dones).any():
                     print("Episode completed")
 
@@ -1034,7 +1036,7 @@ To determine the most suitable location for the new green region, we need to con
         import time 
         import random
         env_num = 1
-        group_n = 1
+        group_n = 4
         time1 = time.time()
         envs = build_urban_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={})
         env_manager = UrbanEnvironmentManager(envs, urban_projection, 'urban_planning')
@@ -1076,21 +1078,23 @@ To determine the most suitable location for the new green region, we need to con
         for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
-            for i in range(10):
+            print(obs['text'][0])
+            for i in range(20):
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
                 print("step: ", i)
-                random_actions = ["""<think>
+                action = input("Please enter something: ") # replace with valid actions
+                # action = "1"
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
 To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
 </think>
-<answer>
-{
-"summary": "The optimal road to enter next is road 667, which has a shorter route length and a lower congestion level compared to the other candidate roads.",
-"answer": "667"
-}
-</answer>""" for i in range(len(obs['text']))]
-                print(obs)
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
                 obs, rewards, dones, infos = env_manager.step(random_actions)
-                print(obs)
+                print(obs['text'][0])
+                print(rewards)
 
                 if np.array(dones).any():
                     print("Episode completed")

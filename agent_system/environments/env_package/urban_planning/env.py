@@ -114,6 +114,13 @@ class UrbanEnvironment:
     def step(self, action=None):
         """Take a step in the environment."""
         # env step
+        # parse action
+        if action is None:
+            action = action.replace("_", " ")
+            m = re.search(r'feasible region \d+', action)
+            if m != -1:
+                action = m.group(0) 
+
         if action in self._current_state["available_options"]:
             action = self._current_state["available_edges"][self._current_state["available_options"].index(action)]
         else:
@@ -171,6 +178,9 @@ class UrbanEnvironment:
         info = {
             "data_text": data_text,
             "available_actions": available_options,
+            "won":0,
+            "service": 0,
+            "greenness": 0
         }
 
         done = self.env._stage == "done"
@@ -186,7 +196,7 @@ class UrbanEnvironment:
 
         final_obs = feedback_text + data_text
         
-        return final_obs, reward, done, False, info
+        return final_obs, reward, done, done, info
     
     def get_env_feedback(self, new_residential_regions, all_regions, residential_regions):
         feedbacks = {}

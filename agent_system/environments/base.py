@@ -150,7 +150,18 @@ class EnvironmentManagerBase:
                     success['success_rate_greenness'].append(won_value2)
                 elif self.env_name == "route_planning":
                     won_value = int(info['average_travel_time'])
+                    won_value1 = int(info['arrived_vehicles'])
                     success['success_rate'].append(won_value)
+                    success['success_rate_average_travel_time'].append(won_value)
+                    success['success_rate_arrived_vehicles'].append(won_value1)
+                elif self.env_name == "traffic_signal":
+                    won_value = int(info['att'])
+                    won_value1 = int(info['awt'])
+                    won_value2 = int(info['aql'])
+                    success['success_rate'].append(won_value)
+                    success['success_rate_average_travel_time'].append(won_value)
+                    success['success_rate_averaget_waiting_time'].append(won_value1)
+                    success['success_rate_averaget_queue_length'].append(won_value2)
                 else:
                     success['success_rate'].append(won_value)
                 return

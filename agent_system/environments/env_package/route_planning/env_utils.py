@@ -103,6 +103,7 @@ def get_autonomous_vehicle_observation(vehicle_ids, autonomous_vehicles, road_in
             update_vehicle_info[3].append(current_edge)
             update_vehicle_info[4].append(end_edge)
             update_vehicle_info[5].append(road_candidates)
+            
 
     return update_vehicle_info
 
@@ -155,39 +156,65 @@ def get_observation_text(trip, road_network, edge_dict):
 
     candidate_roads_texts = []
     answer_option_form = "\"" + "/".join([edge_can for edge_can in road_candidates]) + "\""
+    # candidate_roads_texts = []
+
     for edge_can in road_candidates:
-        can_road_text = (f"road: {edge_can}\n"
-                         f"- congestion_level: {str(road_candidates[edge_can]['congestion_level'])}\n"
-                         f"- shortest_route_length: {str(round(road_candidates[edge_can]['shortest_route_len'], 2))}m\n"
-                         f"- road_length: {str(round(edge_dict[edge_can]['road_len'], 2))}m")
+        # 构造 connect_roads 列表，每个元素是 (road_id, congestion_level)
+
+        connect_roads = [
+            (nei, road_network[edge_can][nei]['weight'],edge_dict[nei]['congestion_level']) 
+            for nei in road_network[edge_can]
+        ]
+        
+        # 转成字符串表示
+        connect_roads_str = "[" + ", ".join([f"({c[0]}, {c[1]}m, {c[2]})" for c in connect_roads]) + "]"
+
+        can_road_text = (
+            f"road: {edge_can}\n"
+            f"- congestion_level: {road_candidates[edge_can]['congestion_level']}\n"
+            f"- shortest_route_length: {round(road_candidates[edge_can]['shortest_route_len'], 2)}m\n"
+            f"- road_length: {round(edge_dict[edge_can]['road_len'], 2)}m\n"
+            f"- connect_roads (road_id, distance, congestion_level): {connect_roads_str}"
+        )
         candidate_roads_texts.append(can_road_text)
+
+
+
+    # for edge_can in road_candidates:
+    #     can_road_text = (f"road: {edge_can}\n"
+    #                      f"- congestion_level: {str(road_candidates[edge_can]['congestion_level'])}\n"
+    #                      f"- shortest_route_length: {str(round(road_candidates[edge_can]['shortest_route_len'], 2))}m\n"
+    #                      f"- road_length: {str(round(edge_dict[edge_can]['road_len'], 2))}m")
+    #     candidate_roads_texts.append(can_road_text)
 
     candidate_roads_text = ("Candidate roads:\n\n" +
                             "\n\n".join([can_road_text for can_road_text in candidate_roads_texts]))
 
     # Get subgraph adj & nearby edges
-    nearby_roads = []
-    for edge_can in road_candidates:
-        nearby_roads += list([nei for nei in road_candidates[edge_can]["neighbors"]])
-    nearby_roads = list(set(nearby_roads))
-    subgraph_roads = set([edge_can for edge_can in road_candidates] + nearby_roads)
-    subgraph = get_subgraph(road_network, subgraph_roads)
+    # nearby_roads = []
+    # for edge_can in road_candidates:
+    #     nearby_roads += list([nei for nei in road_candidates[edge_can]["neighbors"]])
+    # nearby_roads = list(set(nearby_roads))
+    # subgraph_roads = set([edge_can for edge_can in road_candidates] + nearby_roads)
+    # subgraph = get_subgraph(road_network, subgraph_roads)
 
-    nearby_road_texts = []
-    for nei_road in nearby_roads:
-        road_text = (f"road {nei_road}:\n"
-                     f"- congestion_level: {edge_dict[nei_road]['congestion_level']}\n"
-                     f"- road_length: {edge_dict[nei_road]['road_len']}m")
-        nearby_road_texts.append(road_text)
-    nearby_roads_text = ("Nearby roads:\n\n" +
-                         "\n\n".join(nearby_road_texts))
+    # # adjacency info
+    # edges_str = [f"({u}, {v}, {round(d['weight'], 2)}m)" for u, v, d in subgraph.edges(data=True)]
+    # adj_info_text = (f"Connectivity:\n"
+    #                  "[" + ", ".join(edges_str) + "]")
 
-    # adjacency info
-    edges_str = [f"({u}, {v}, {round(d['weight'], 2)}m)" for u, v, d in subgraph.edges(data=True)]
-    adj_info_text = (f"Connectivity:\n"
-                     "[" + ", ".join(edges_str) + "]")
+        # nearby_road_texts = []
+    # for nei_road in nearby_roads:
+    #     road_text = (f"road {nei_road}:\n"
+    #                  f"- congestion_level: {edge_dict[nei_road]['congestion_level']}\n"
+    #                  f"- road_length: {edge_dict[nei_road]['road_len']}m")
+    #     nearby_road_texts.append(road_text)
+    # nearby_roads_text = ("Nearby roads:\n\n" +
+    #                      "\n\n".join(nearby_road_texts))
 
-    obs_text = candidate_roads_text + "\n\n" + nearby_roads_text + "\n\n" + adj_info_text
+    # obs_text = candidate_roads_text + "\n\n" + nearby_roads_text + "\n\n" + adj_info_text
+    obs_text = candidate_roads_text
+
 
     return road_candidates, obs_text, answer_option_form
 

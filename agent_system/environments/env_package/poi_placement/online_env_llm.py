@@ -65,7 +65,7 @@ class LLMWrapperEnv(Env):
         # 连续错误3次后，默认创建一个充电站
         if action == -1:
             self.fault_times += 1
-            if self.fault_times > 3:
+            if self.fault_times > 2:
                 action = 0  # Default to creating by coverage if too many invalid actions
                 self.fault_times = 0
             else:

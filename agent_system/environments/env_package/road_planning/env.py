@@ -56,16 +56,15 @@ class RoadPlanningEnvironment:
         :param decision: Decision string provided by the agent.
         :return: Environment feedback as a dictionary.
         """
-
-        last_available_roads = [road_data['road_id'] for road_data in self.last_observations['available_roads']]
+        last_available_roads = [str(road_data['road_id']) for road_data in self.last_observations['available_roads']]
         last_unconnected_regions = len(self.last_observations.get('unconnected_regions', []))
         last_avgdist = self.last_observations['avgdist']
         last_stage = self.stage
 
         # Parse decision to get the selected road id; default to first available if parsing fails
         selected_road_id = self._parse_decision(action)
-        if selected_road_id not in self.available_roads:
-            if self.fault_times < 3:
+        if selected_road_id not in last_available_roads:
+            if self.fault_times < 1:
                 self.fault_times += 1
                 data_obs = self.get_data_texts()
                 env_feedback = f"Because your decision {action} is invalid, The environment does not change. Please try again.\n{data_obs}"
@@ -325,26 +324,28 @@ class RoadPlanningEnvironment:
                 potential_roads.append(edge)
 
         # Construct data text
+        
         data_text = f"We are at stage {stage}.\n\n"
-        data_text += "Connected regions:\n\n"
-        for region in connected_regions:
-            region_id = region_list.index(region)
-            region_nodes = [node_list.index(node) for node in region.nodes]
-            data_text += f"region {region_id}:\n- region_nodes: {region_nodes}\n\n"
-        data_text += "Connectivity:\n["
-        for i, road in enumerate(road_list):
-            if i != 0:
-                data_text += ", "
-            road_length = round(edge_length_list[edge_list.index(road)], 2)
-            road_nodes = (node_list.index(road.nodes[0]), node_list.index(road.nodes[1]))
-            data_text += f"(node {road_nodes[0]}, node {road_nodes[1]}, {road_length}km)"
-        data_text += "]\n\n"
+        if stage == 2:
+            data_text += "Connected regions:\n\n"
+            for region in connected_regions:
+                region_id = region_list.index(region)
+                region_nodes = [node_list.index(node) for node in region.nodes]
+                data_text += f"region {region_id}:\n- region_nodes: {region_nodes}\n\n"
+            data_text += "Connectivity:\n["
+            for i, road in enumerate(road_list):
+                if i != 0:
+                    data_text += ", "
+                road_length = round(edge_length_list[edge_list.index(road)], 2)
+                road_nodes = (node_list.index(road.nodes[0]), node_list.index(road.nodes[1]))
+                data_text += f"(node {road_nodes[0]}, node {road_nodes[1]}, {road_length}km)"
+            data_text += "]\n\n"
         if stage == 1:
             data_text += "Unconnected regions:\n\n"
             for region in unconnected_regions:
                 region_id = region_list.index(region)
                 region_nodes = [node_list.index(node) for node in region.nodes]
-                data_text += f"region {region_id}:\n- region_nodes: {region_nodes}\n\n"
+                data_text += f"region {region_id}:\n- region_nodes: {region_nodes}\n"
         data_text += "Available roads:\n\n"
         potential_roads_dict = {}
         for road in potential_roads:
@@ -356,35 +357,41 @@ class RoadPlanningEnvironment:
                 'distance': edge_length_list[road_id],
                 'duration': edge_length_list[road_id]
             }
-            if stage == 1:
-                potential_roads_dict[road_id]['topology1'] = 0
-                potential_roads_dict[road_id]['topology2'] = 0
-                road_connected_regions = mg.edge_face_index[road_id]
-                new_connected_regions = connected_regions.copy()
-                for region in road_connected_regions:
-                    if region in unconnected_regions:
-                        new_connected_regions.append(region)
-                        potential_roads_dict[road_id]['topology1'] += 1
-                topology2_list = []
-                for new_r_id in new_roads_id_list:
-                    topology2 = 0
-                    road_connected_regions = mg.edge_face_index[new_r_id]
-                    for region in road_connected_regions:
-                        if region not in new_connected_regions:
-                            topology2 += 1
-                    topology2_list.append(topology2)
-                potential_roads_dict[road_id]['topology2'] = max(topology2_list) if topology2_list else 0
-            else:
-                potential_roads_dict[road_id]['topology1'] = self._get_decreased_distance(road_id)
-                decreased_distance_list = []
-                for new_r_id in new_roads_id_list:
-                    decreased_distance = self._get_new_road_decreased_distance_after_road(road_id, new_r_id)
-                    decreased_distance_list.append(decreased_distance)
-                potential_roads_dict[road_id]['topology2'] = max(decreased_distance_list) if decreased_distance_list else 0
-
+            road_connected_regions = mg.edge_face_index[road_id]
+            # if stage == 1:
+            #     new_regions=[]
+            #     potential_roads_dict[road_id]['topology1'] = 0
+            #     potential_roads_dict[road_id]['topology2'] = 0
+            #     new_connected_regions = connected_regions.copy()
+            #     for region in road_connected_regions:
+            #         if region in unconnected_regions:
+            #             new_connected_regions.append(region)
+            #             new_regions.append(region)
+            #             potential_roads_dict[road_id]['topology1'] += 1
+            #     topology2_list = []
+            #     for new_r_id in new_roads_id_list:
+            #         topology2 = 0
+            #         road_connected_regions = mg.edge_face_index[new_r_id]
+            #         for region in road_connected_regions:
+            #             if region not in new_connected_regions:
+            #                 topology2 += 1
+            #         topology2_list.append(topology2)
+            #     potential_roads_dict[road_id]['topology2'] = max(topology2_list) if topology2_list else 0
+            # else:
+            #     potential_roads_dict[road_id]['topology1'] = self._get_decreased_distance(road_id)
+            #     decreased_distance_list = []
+            #     for new_r_id in new_roads_id_list:
+            #         decreased_distance = self._get_new_road_decreased_distance_after_road(road_id, new_r_id)
+            #         decreased_distance_list.append(decreased_distance)
+            #     potential_roads_dict[road_id]['topology2'] = max(decreased_distance_list) if decreased_distance_list else 0
             data_text += f"road {road_id}:\n"
             data_text += f"- road_edge: {road_text}\n"
-            data_text += f"- new_roads: {new_roads_text}\n\n"
+            if len(road_connected_regions)>0:
+                new_connected_regions = [f"region {region_list.index(_region)}" for _region in road_connected_regions]
+                road_region_text = ", ".join(new_connected_regions)
+                data_text += f"- connect regions: {road_region_text}\n"
+            data_text += f"- new_roads: {new_roads_text}\n"
+        data_text += "\n"
         return data_text
 
     def _calc_road_unconnected_region(self, road_id: int) -> int:

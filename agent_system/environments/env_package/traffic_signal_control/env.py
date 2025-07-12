@@ -31,7 +31,8 @@ class TrafficSignalEnvironment:
         self.seg_num = 10  # number of segments per lane
         self.connectivity = None
         self.seed = simulation_args.get("seed", 0)
-
+        self.history_action_sequence=""
+        self.env_feedback_texts = ""
         self._initialize_environment()
     
     def reset(self, seed=None):
@@ -42,6 +43,7 @@ class TrafficSignalEnvironment:
         self.connectivity = self._init_connectivity()
         self.queue_length_episode = []
         self.waiting_time_episode = []
+        self.last_rewards = 0
 
         # Step configuration
         self.end_step = int(self.dic_traffic_env_conf["RUN_COUNTS"] /
@@ -52,7 +54,7 @@ class TrafficSignalEnvironment:
         self.observation_features = self._get_observation()
         self.current_observation_texts = self._observations_to_text(self.observation_features)
         self.answer_form = ["ETWT","ELWL","NTST","NLSL"]
-        obs = "Now, you will control the traffic signal at the {self.inter_step_count} intersection.\n" 
+        obs = f"Now, you will control the traffic signal at the {self.inter_step_count+1}th intersection of {self.inner_step_size} intersections.\n" 
         obs += self.current_observation_texts[self.inter_step_count]
         self._buffered_actions = []
         info = {
@@ -86,9 +88,9 @@ class TrafficSignalEnvironment:
         # self.waiting_time_episode = []
 
         # # Step configuration
-        # self.end_step = int(self.dic_traffic_env_conf["RUN_COUNTS"] /
-        #                     self.dic_traffic_env_conf['MIN_ACTION_TIME'])
-        # self.step_count = 0
+        self.end_step = int(self.dic_traffic_env_conf["RUN_COUNTS"] /
+                            self.dic_traffic_env_conf['MIN_ACTION_TIME'])
+        self.step_count = 0
 
     def _check_game_over(self):
         """Check if the simulation should end."""
@@ -101,6 +103,19 @@ class TrafficSignalEnvironment:
         next_states = self._process_state(next_states)
         self.current_states, _ = next_states
         return self._get_observation()
+    
+    def _parse_action(self, action, option_pools):
+        """
+        Parse the action and check if it is valid.
+        :param action: The action to be parsed.
+        :param option_pools: The list of available actions.
+        :return: The parsed action or None if invalid.
+        """
+        if isinstance(action, str):
+            action = action.strip().upper()  # Normalize the action string
+            for pool in option_pools:
+                if pool in action:
+                    return pool
 
     def step(self, actions=None):
         """
@@ -110,26 +125,39 @@ class TrafficSignalEnvironment:
 
         # 当前路口 index
         current_idx = self.inter_step_count 
-        env_feedback_text = ""
+        action = self._parse_action(actions, self.answer_form)
+        format_reward = 0
         # 生成观测文本
         if current_idx == (self.inner_step_size-1):
+            self.step_count += 1
             # 如果inner step 完成，就将action list进行转换
-            self._buffered_actions.append(actions) # 先将最后一个action 加入进去
+            if action == None:
+                action = random.choice(self.answer_form)
+                format_reward = -1
+            self._buffered_actions.append(action) # 先将最后一个action 加入进去
+            self.history_action_sequence = ", ".join(self._buffered_actions) # 生成历史动作序列 + "."
+
             action_list = [self._selection_to_signal_code(a) for a in self._buffered_actions] # 转换成action list
             next_states, rewards, done, truncated = self.env.step(action_list) # 执行 env.step
+            self._update_metrics()
             self.current_states, _ = self._process_state(next_states) # 处理状态
             self._buffered_actions = []  # 重置缓冲
             self.inter_step_count = 0  # 重置当前路口 index
             # 获取更新之后的obs
             observation_features = self._get_observation()
-            env_feedback_text = self._get_env_feedback_text(
+            self.env_feedback_texts = self._get_env_feedback_text(
                 observation_features, self.observation_features
             )  # 获取环境反馈
             self.observation_features = observation_features  # 更新观测特征
             self.current_observation_texts = self._observations_to_text(self.observation_features)
             reward = sum(rewards)  # 累计奖励
+            reward = reward-self.last_rewards
+            self.last_rewards = reward
         else:
-            self._buffered_actions.append(actions)
+            if action == None:
+                action = random.choice(self.answer_form)
+                format_reward = 0
+            self._buffered_actions.append(action)
             self.inter_step_count += 1
             reward = 0
             done = False
@@ -137,20 +165,30 @@ class TrafficSignalEnvironment:
 
         # 当前路口观测
         current_obs_text = self.current_observation_texts[self.inter_step_count] # 获取当前路口的观测文本
-
+        final_obs_text = ""
         # 如果没给动作，用 LLM 生成当前路口动作
-        final_obs_text = env_feedback_text
-        final_obs_text += f"Now, you will control the traffic signal at the {self.inter_step_count} intersection.\n"
-        final_obs_text += current_obs_text
+        if self.env_feedback_texts != "":
+            final_obs_text += f"After your last action sequence: [{self.history_action_sequence}], the environment has changed:\n"
+            final_obs_text += self.env_feedback_texts[self.inter_step_count]
 
+        if current_idx != 0 and current_idx != self.inner_step_size-1:
+            final_obs_text += f"You have controlled the traffic signal at the 1 to {current_idx}th intersection before:\n"
+            for i in range(current_idx):
+                final_obs_text += f"{i+1}th intersection take {self._buffered_actions[i]}; "
+        final_obs_text += f"\nNow, you are controlling the traffic signal at the {current_idx+1}th intersection of {self.inner_step_size} intersections.\n"
+        final_obs_text += current_obs_text
+        att, awt, aql = self.get_metrics()
         info = {
             "state": self.current_states,
             "obs_features": self.observation_features,
             "inter_id" : self.inter_step_count,
-            "available_actions": self.answer_form
+            "available_actions": self.answer_form,
+            "att": att,
+            "awt": awt,
+            "aql":aql
         }
-
-        return final_obs_text, reward, done, truncated, info
+        done = self._check_game_over()
+        return final_obs_text, reward+format_reward, done, truncated, info
         
 
     def _selection_to_signal_code(self, decision):
@@ -225,9 +263,7 @@ class TrafficSignalEnvironment:
                     )
                     change = next_value - last_value
 
-                    if change == 0:
-                        feedback_text += self._format_no_change_text(loc, metric_to_text[metric])
-                    else:
+                    if change != 0:
                         feedback_text += self._format_change_text(
                             loc, metric_to_text[metric], change, metric
                         )
@@ -958,43 +994,41 @@ from typing import List, Tuple
 
 def signal_projection(actions: List[str]) -> Tuple[List[str], List[int]]:
     """
-    提取 LLM 输出中的 <think> 和 <answer> 内容，并验证 <answer> 中 JSON 格式的合法性。
-    
-    参数：
-        actions: LLM 的原始输出列表，每个元素类似：
-            "<think>...</think><answer>{'summary':'...','answer':'road_1'}</answer>"
-    
-    返回：
-        processed_actions: 提取出的 "answer" 内容（如 "road_1"），非法时返回空串
-        valids: 有效性标志列表，1 表示 think、answer 标签完整且 answer JSON 合法，0 表示非法
+    An function to process the actions
+    actions: the list of actions to be processeed, it is a list of strings.
+    action_pools: the list of action pools, each pool is a list of strings.
     """
-    processed = []
-    valids = []
-    for raw in actions:
-        val = 1
-        act = raw.strip()
 
-        # 检查 <think> 标签是否存在
-        if not (re.search(r"<think>.*?</think>", act, flags=re.DOTALL)):
-            val = 0
-        
-        # 提取 <answer> 标签内容
-        m = re.search(r"<answer>(.*?)</answer>", act, flags=re.DOTALL)
-        token = ""
-        if m:
-            content = m.group(1).strip()
-            try:
-                parsed = eval(content)
-                if isinstance(parsed, dict) and "summary" in parsed and "answer" in parsed:
-                    token = parsed["answer"].strip()
-                else:
-                    val = 0
-            except Exception:
-                val = 0
-        else:
-            val = 0
-        
-        processed.append(token or "")
-        valids.append(val)
+    valids = [0] * len(actions)
 
-    return processed, valids
+    for i in range(len(actions)):
+        original_str = actions[i]  # keep the original string
+        actions[i] = actions[i].lower()
+
+        # Attempt to extract the substring within <action>...</action>
+        start_tag = "<action>"
+        end_tag = "</action>"
+        start_idx = actions[i].find(start_tag)
+        end_idx = actions[i].find(end_tag)
+        try:
+            if start_idx == -1 or end_idx == -1:
+                # If we can't find a valid <action>...</action> block, mark as invalid
+                actions[i] = actions[i][-30:]  # 0 is invalid action for Sokoban
+                continue
+
+            # Extract just the content between the tags
+            extracted_action = actions[i][start_idx + len(start_tag):end_idx].strip().lower()
+            
+            actions[i] = extracted_action
+            valids[i] = 1
+
+        except:
+            actions[i] = actions[i][-30:]
+
+        # check <think>...</think>
+        think_start_idx = original_str.find("<think>")
+        think_end_idx = original_str.find("</think>")
+        if think_start_idx == -1 or think_end_idx == -1:
+            valids[i] = 0
+
+    return actions, valids

@@ -444,7 +444,8 @@ class CityEnv:
             info (dict): contains auxiliary diagnostic information (helpful for debugging, and sometimes learning)
         """
         if self._done:
-            raise RuntimeError('Action taken after episode is done.')
+            print('Action taken after episode is done.')
+            return self._get_obs(), self.FAILURE_REWARD, True,True, {}
 
         if self._stage == 'land_use':
             if land_use_type:

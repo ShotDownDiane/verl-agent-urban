@@ -62,7 +62,7 @@ class Simulation:
         all_vehicles = parse_rou_file(self.route_file)
         all_vehicle_ids = [veh_id for veh_id, _, _ in all_vehicles]
         self.total_vehicles = len(all_vehicles)
-        self.autonomous_vehicles = set(random.sample(all_vehicle_ids, int(0.02 * self.total_vehicles)))
+        self.autonomous_vehicles = set(random.sample(all_vehicle_ids[:200], 50))
         print(f"Selected {len(self.autonomous_vehicles)} vehicles as autonomous vehicles.")
 
         # Initialize edge information
@@ -163,7 +163,8 @@ class RoutePlanningEnv:
             self.update_state()
     
         text_obs = self._current_state["data_texts"][self.decision_order]
-        group_state = f"You are controling the {self.decision_order+1}th autonomous vehicle, and total vehicle number is {self.vehicle_size}.\n"
+        goal_edge = self._current_state["edge_info"][self.decision_order]
+        group_state = f"You are controling the {self.decision_order+1}th autonomous vehicle, and total vehicle number is {self.vehicle_size}. The goal of vehicle  {self.decision_order+1} is {goal_edge}\n"
         text_obs = group_state + text_obs
         return text_obs, {"available_actions": self._current_state["candidate_roads"][self.decision_order].split("/")}
     
@@ -193,6 +194,8 @@ class RoutePlanningEnv:
                 self.vehicle_start_times[veh_id] = current_time
 
         obs_features = self.get_observation()
+        for i,candidate_roads in enumerate(obs_features[2]):
+            obs_features[2][i] = candidate_roads.replace("\"", "")
 
         self._current_state = {
             "vehicle_ids": obs_features[0],
@@ -210,17 +213,39 @@ class RoutePlanningEnv:
         self.decisions= []
         self.step_process += self.simulation.step_size
     
-    def step(self, action = None):
+    def _parse_action(self, action, option_pools):
+        """
+        Parse the action and check if it is valid.
+        :param action: The action to be parsed.
+        :param option_pools: The list of available actions.
+        :return: The parsed action or None if invalid.
+        """
+        if isinstance(action, str):
+            for pool in option_pools:
+                if pool in action:
+                    return pool
+        elif isinstance(action, int):
+            action = str(action)
+            for pool in option_pools:
+                if pool in action:
+                    return pool
+        else:
+            print(f"Invalid action type: {type(action)}. Expected str or int.")
+            return random.choice(option_pools)
 
+    
+    def step(self, action = None):
+        action = self._parse_action(action, self._current_state["candidate_roads"][self.decision_order].split("/"))
         if self.decision_order == self.vehicle_size-1:
             self.decisions.append(action)
             for i, decision in enumerate(self.decisions):
                 candidate_roads = self._current_state["candidate_roads"][i].split("/")
                 next_road = decision if decision in candidate_roads else None
-
                 if next_road:
                     route = update_route(self._current_state["routes"][i], next_road, self._current_state["edge_info"][i])
                     self.traci_conn.vehicle.setRoute(vehID=self._current_state["vehicle_ids"][i], edgeList=[edge for edge in route])
+                else:
+                    print(f"Invalid action for vehicle {self._current_state['vehicle_ids'][i]}: {decision}. No route updated.")
 
             # Check for vehicles that have arrived
             arrived_vehicles = self.traci_conn.simulation.getArrivedIDList()
@@ -247,7 +272,8 @@ class RoutePlanningEnv:
                 self.update_state()
             try:
                 text_obs = self._current_state["data_texts"][self.decision_order]
-                group_state = f"You are controling the {self.decision_order+1}th autonomous vehicle, and total vehicle number is {self.vehicle_size}.\n"
+                goal_edge = self._current_state["edge_info"][self.decision_order]
+                group_state = f"You are controlling the {self.decision_order + 1}th vehicle out of {self.vehicle_size} autonomous vehicles. The goal of vehicle  {self.decision_order+1} is {goal_edge}\n"
                 text_obs = group_state + text_obs
             except Exception:
                 import pdb
@@ -255,10 +281,15 @@ class RoutePlanningEnv:
             # 计算reward
             reward = self.reward_function()
         else:
+
+
             self.decisions.append(action)
             self.decision_order += 1
             text_obs = self._current_state["data_texts"][self.decision_order]
-            group_state = f"You are controling the {self.decision_order+1}th autonomous vehicle, and total vehicle number is {self.vehicle_size}.\n"
+            goal_edge = self._current_state["edge_info"][self.decision_order]
+            group_state = f"You are controling the {self.decision_order+1}th autonomous vehicle, and total vehicle number is {self.vehicle_size}. The goal of vehicle  {self.decision_order+1} is {goal_edge}\n Before making a decision, you can see the history of your decisions(current road->next road):\n"
+            history_action = "\n".join([f"- {i+1}th vehicle: {self._current_state['routes'][i]}->{decision}" for i, decision in enumerate(self.decisions)])
+            group_state += history_action + "\n"
             text_obs = group_state + text_obs
             reward = 0
 
@@ -276,6 +307,7 @@ class RoutePlanningEnv:
             "decision_order": self.decision_order,
             "vehicle_size": self.vehicle_size,
             "average_travel_time": self.average_travel_time,
+            "arrived_vehicles": self.completed_vehicles,
             "available_actions": self._current_state["candidate_roads"][self.decision_order].split("/"),
         }  
         
@@ -438,7 +470,7 @@ def build_route_envs(
         "road_info_file": road_info_file,
         "adjacency_file": adjacency_file,
         "step_size": 180,
-        "max_steps": 18000
+        "max_steps": 9000
     }
     
     return RouteMultiProcEnv(
@@ -475,7 +507,6 @@ def route_projection(actions: List[str]) -> Tuple[List[str], List[int]]:
                 # If we can't find a valid <action>...</action> block, mark as invalid
                 actions[i] = actions[i][-30:]  # 0 is invalid action for Sokoban
                 continue
-
             # Extract just the content between the tags
             extracted_action = actions[i][start_idx + len(start_tag):end_idx].strip().lower()
             
