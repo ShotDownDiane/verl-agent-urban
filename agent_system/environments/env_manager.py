@@ -603,6 +603,99 @@ class UrbanEnvironmentManager(EnvironmentManagerBase):
             outputs.append(txt)
         return outputs
 
+class UrbanStageManager(EnvironmentManagerBase):
+    def __init__(self, envs, projection_f, env_name: str):
+        self.buffers = None
+        super().__init__(envs, projection_f, env_name)
+        self.task_info = load_urban_task_info(env_name)
+
+    def reset(self):
+        obs_list, infos = self.envs.reset()
+        self.buffers = [[] for _ in obs_list]
+        texts = self.build_text_obs(obs_list, infos, init=True)
+        observations = {'text': texts, 'image': None, 'anchor': obs_list.copy()}
+        return observations, infos
+    
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        obs_list, rews, dones, truns, infos = self.envs.step(actions)
+        for i, a in enumerate(actions):
+            self.buffers[i].append({'obs': obs_list[i], 'action': a})
+        texts = self.build_text_obs(obs_list, infos)
+        observations = {'text': texts, 'image': None, 'anchor': obs_list.copy()}
+        for i, info in enumerate(infos):
+            info['is_action_valid'] = bool(valids[i])
+        return observations, to_numpy(rews), to_numpy(dones), infos
+    
+    def build_text_obs(self, obs_list, infos, init=False, history_length=2):
+        if 'is_reflex' in infos:
+            return build_reflex_obs(obs_list, infos, self.buffers, self.task_info, history_length=history_length)
+        elif 'is_plan' in infos:
+            return build_plan_obs(obs_list, infos, self.buffers, self.task_info, history_length=history_length)
+        else:
+            return self.build_text_obs_default(obs_list, infos, init=init, history_length=history_length)
+    
+    def build_reflex_obs(self, obs_list, infos, history_length=2):
+        outputs = []
+        for i, obs in enumerate(obs_list):
+            avail = infos[i].get('available_actions', [])
+            avail_str = ", ".join(avail)
+            txt = URBAN_REFLEX_TEMPLATE.format(
+                task_description=self.task_info.get('task_description', 'Urban Planning'),
+                domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
+                task_target=self.task_info.get('task_target', 'build a city'),
+                action_space=self.task_info.get('action_space', 'actions available in urban planning'),
+                optional_previous_reflections=infos[i].get('optional_previous_reflections', ''),
+                reward_summary=infos[i].get('reward_summary', ''),
+                current_step=len(self.buffers[i]),
+                k=infos[i].get('k', 1),
+                trajectory=infos[i].get('trajectory', '')                
+            )
+            # 去掉多余的\n
+            txt = re.sub('\n\n\n', '\n', txt).strip()
+            outputs.append(txt)
+        return outputs
+
+    def build_plan_obs(self, obs_list, infos, history_length=2):
+        outputs = []
+        for i, obs in enumerate(obs_list):
+            avail = infos[i].get('available_actions', [])
+            avail_str = ", ".join(avail)
+            txt = URBAN_PLAN_TEMPLATE.format(
+                task_description=self.task_info.get('task_description', 'Urban Planning'),
+                domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
+                task_target=self.task_info.get('task_target', 'build a city'),
+                initial_plan=infos[i].get('initial_plan', ''),
+                previous_plans=infos[i].get('previous_plans', ''),
+                reward_summary=infos[i].get('reward_summary', ''),
+                k=infos[i].get('k', 1),
+            )
+            # 去掉多余的\n
+            txt = re.sub('\n\n\n', '\n', txt).strip()
+            outputs.append(txt)
+        return outputs
+
+    def build_text_obs_default(self, obs_list, infos, init=False, history_length=2):
+        outputs = []
+        for i, obs in enumerate(obs_list):
+            avail = infos[i].get('available_actions', [])
+            avail_str = ", ".join(avail)
+            txt = URBAN_TEMPLATE.format(
+                task_description=self.task_info.get('task_description', 'Urban Planning'),
+                domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
+                task_target=self.task_info.get('task_target', 'build a city'),
+                data_schema=self.task_info.get('data_schema', 'urban planning data'),
+                action_space=self.task_info.get('action_space', 'actions available in urban planning'),
+                actions=avail_str,
+                current_step=len(self.buffers[i]),
+                data_text=obs
+            )
+            # 去掉多余的\n
+            txt = re.sub('\n\n\n', '\n', txt).strip()
+            outputs.append(txt)
+        return outputs
+
+
 
 def make_envs(config):
     """
