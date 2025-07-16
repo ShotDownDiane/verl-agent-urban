@@ -761,8 +761,11 @@ def make_envs(config):
 
 if __name__ == "__main__":
     env_name = "traffic_signal"  # Change this to test different environments
+    env_name = "traffic_signal"  # Change this to test different environments
     if env_name == "gym_cards":
         # Test GymCardEnvironmentManager
+        env_num = 1
+        group_n = 1
         env_num = 1
         group_n = 1
         from agent_system.environments.env_package.gym_cards import build_gymcards_envs, gym_projection
@@ -771,9 +774,12 @@ if __name__ == "__main__":
         env_manager = GymCardEnvironmentManager(envs, projection_f, 'gym_cards/EZPoints-v0')
         obs, infos = env_manager.reset()
         for i in range(2):
+        for i in range(2):
             random_actions = [f'"action": {np.random.randint(0, 10)}' for i in range(len(infos))]
             random_actions = ['test fault'] * len(infos)  # replace with valid actions
+            random_actions = ['test fault'] * len(infos)  # replace with valid actions
             obs, rewards, dones, infos = env_manager.step(random_actions)
+            print(obs)
             print(obs)
             env_manager.save_image(obs['image'], i)
         print("completed")
@@ -785,6 +791,8 @@ if __name__ == "__main__":
         alf_config_path = os.path.join(os.path.dirname(__file__), 'env_package/alfworld/configs/config_tw.yaml')
         env_num = 1
         group_n = 1
+        env_num = 1
+        group_n = 1
         time1 = time.time()
         envs = build_alfworld_envs(alf_config_path, seed=1, env_num=env_num, group_n=group_n)
         # val_envs = build_alfworld_envs(alf_config_path, 1000, 4)
@@ -793,8 +801,10 @@ if __name__ == "__main__":
         print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
         # val_env_manager = AlfWorldEnvironmentManager(val_envs, alfworld_projection, 'alfworld/AlfredTWEnv')
         for k in range(1):
+        for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
+            for i in range():
             for i in range():
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
                 print("step: ", i)
@@ -802,7 +812,10 @@ if __name__ == "__main__":
                 # step
                 random_actions = ['test fault']
                 print(random_actions)
+                random_actions = ['test fault']
+                print(random_actions)
                 obs, rewards, dones, infos = env_manager.step(random_actions)
+                print(obs)
                 print(obs)
                 if np.array(dones).any():
                     print("Episode completed")
@@ -854,6 +867,8 @@ if __name__ == "__main__":
         import time
         env_num = 1
         group_n = 1
+        env_num = 1
+        group_n = 1
         time1 = time.time()
         file_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_shuffle_1000.json')
         attr_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_ins_v2_1000.json')
@@ -872,13 +887,16 @@ if __name__ == "__main__":
         print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
         # val_env_manager = AlfWorldEnvironmentManager(val_envs, alfworld_projection, 'alfworld/AlfredTWEnv')
         for k in range(1):
+        for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
+            for i in range(2):
             for i in range(2):
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
                 print("step: ", i)
                 random_actions = ['<action>'+policy.forward(None, info['available_actions'])+'</action>' for info in infos]
                 # step
+                random_actions = ['test fault']
                 random_actions = ['test fault']
                 obs, rewards, dones, infos = env_manager.step(random_actions)
                 if np.array(dones).any():
