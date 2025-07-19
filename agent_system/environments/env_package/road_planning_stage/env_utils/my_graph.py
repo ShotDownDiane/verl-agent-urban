@@ -69,7 +69,15 @@ myG.plot_roads specficially plots roads, interior parcels, and barriers.
 myG.plot__weak_duals plots the nexted dual graphs.
 
 """
+import os
+def get_root_dir():
+    cur = os.path.dirname(os.path.abspath(__file__))
+    for parent in itertools.chain([cur], cur.split(os.sep)):
+        if parent.endswith("verl-agent-urban"):
+            return parent
+    raise RuntimeError("verl-agent-urban not found in path")
 
+root_dir = get_root_dir()
 
 class lazy_property(object):
     '''
@@ -1051,10 +1059,11 @@ class MyGraph(object):
     ############################
     # REWARD FUNCTIONS
     ############################
+    
     def save_step_data(self):
-        path = '/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/saves/data.csv'
-        if not os.path.exists('/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/saves/'):
-            os.makedirs('/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/saves/')
+        path = f'{root_dir}/agent_system/environments/env_package/road_planning/saves/data.csv'
+        if not os.path.exists(f'{root_dir}/agent_system/environments/env_package/road_planning/saves/'):
+            os.makedirs(f'{root_dir}/agent_system/environments/env_package/road_planning/saves/')
         data = pd.DataFrame(data=[self.parcels_data, self.f2f_data, self.cost_data])
         data.to_csv(path, encoding='gbk')
 
@@ -1391,11 +1400,11 @@ class MyGraph(object):
         ]
 
         # plot current graph
-        nx.draw(self.G,
+        nx.draw_networkx(self.G,
                 pos=nlocs,
                 with_labels=False,
                 node_size=node_sizes,
-                #  node_color=node_colors,
+                 node_color=node_colors,
                 edge_color=edge_colors,
                 width=edge_width)
 

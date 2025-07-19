@@ -6,6 +6,8 @@ from functools import partial
 import os
 from agent_system.environments.prompts import *
 from agent_system.environments.base import EnvironmentManagerBase, to_numpy
+from agent_system.environments.env_package.utils import get_root_dir
+import random
 
 def parse_gamefile(infos):
     gamefile = []
@@ -546,15 +548,14 @@ Urban_TEMPLATE = (
 )
 
 def load_urban_task_info(env_name: str) -> Dict[str, Any]:
-    task_info_file_path = f"/share/mas/zhangzhixiang/verl-agent-urban/agent_system/environments/env_package/{env_name}/Data/task_info.json"
+    root_dir = get_root_dir()
+    task_info_file_path = f"{root_dir}/agent_system/environments/env_package/{env_name}/Data/task_info.json"
     if not os.path.exists(task_info_file_path):
         raise FileNotFoundError(f"Task info file not found: {task_info_file_path}")
     import json
     with open(task_info_file_path, 'r') as f:
         task_info = json.load(f)
     return task_info
-
-
 
 from typing import List
 import re
@@ -564,6 +565,7 @@ class UrbanEnvironmentManager(EnvironmentManagerBase):
         self.buffers = None
         super().__init__(envs, projection_f, env_name)
         self.task_info = load_urban_task_info(env_name)
+        self.env_name = env_name
 
     def reset(self):
         obs_list, infos = self.envs.reset()
@@ -604,97 +606,127 @@ class UrbanEnvironmentManager(EnvironmentManagerBase):
         return outputs
 
 class UrbanStageManager(EnvironmentManagerBase):
-    def __init__(self, envs, projection_f, env_name: str):
+    def __init__(self, envs, projection_f, stage_size, env_name: str):
         self.buffers = None
         super().__init__(envs, projection_f, env_name)
         self.task_info = load_urban_task_info(env_name)
+        self.stage_size = stage_size
 
     def reset(self):
         obs_list, infos = self.envs.reset()
+        # 7B
+        # self.action_prompt = random.choice(URBAN_TEMPLATE_WITH_PLANs)
+        # self.reflex_prompt = random.choice(URBAN_REFLECT_TEMPLATEs)
+        # self.plan_prompt = random.choice(URBAN_PLAN_TEMPLATEs)
+        self.action_prompt = URBAN_TEMPLATE_WITH_PLAN
+        self.reflex_prompt = URBAN_REFLECT_TEMPLATE
+        self.plan_prompt = URBAN_PLAN_TEMPLATE
         self.buffers = [[] for _ in obs_list]
         texts = self.build_text_obs(obs_list, infos, init=True)
         observations = {'text': texts, 'image': None, 'anchor': obs_list.copy()}
         return observations, infos
     
     def step(self, text_actions: List[str]):
-        actions, valids = self.projection_f(text_actions)
+        actions, valids = self.projection_f(text_actions.copy())
         obs_list, rews, dones, truns, infos = self.envs.step(actions)
-        for i, a in enumerate(actions):
-            self.buffers[i].append({'obs': obs_list[i], 'action': a})
+        valids_arr = np.array(valids, dtype=float)
+        rews_arr   = np.array(rews,   dtype=float)
+
+        final_rewards_arr = 0.2 * valids_arr + 0.8 * rews_arr
+        final_rewards = final_rewards_arr.tolist()  # 如果后续需要 Python 列表
+
+        for i, a in enumerate(text_actions):
+            self.buffers[i].append({'obs': obs_list[i], 'action': a, 'valid': valids[i]})
         texts = self.build_text_obs(obs_list, infos)
         observations = {'text': texts, 'image': None, 'anchor': obs_list.copy()}
         for i, info in enumerate(infos):
             info['is_action_valid'] = bool(valids[i])
-        return observations, to_numpy(rews), to_numpy(dones), infos
+        return observations, to_numpy(final_rewards), to_numpy(dones), infos
     
     def build_text_obs(self, obs_list, infos, init=False, history_length=2):
-        if 'is_reflex' in infos:
-            return build_reflex_obs(obs_list, infos, self.buffers, self.task_info, history_length=history_length)
-        elif 'is_plan' in infos:
-            return build_plan_obs(obs_list, infos, self.buffers, self.task_info, history_length=history_length)
-        else:
-            return self.build_text_obs_default(obs_list, infos, init=init, history_length=history_length)
-    
-    def build_reflex_obs(self, obs_list, infos, history_length=2):
         outputs = []
         for i, obs in enumerate(obs_list):
-            avail = infos[i].get('available_actions', [])
-            avail_str = ", ".join(avail)
-            txt = URBAN_REFLEX_TEMPLATE.format(
-                task_description=self.task_info.get('task_description', 'Urban Planning'),
-                domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
-                task_target=self.task_info.get('task_target', 'build a city'),
-                action_space=self.task_info.get('action_space', 'actions available in urban planning'),
-                optional_previous_reflections=infos[i].get('optional_previous_reflections', ''),
-                reward_summary=infos[i].get('reward_summary', ''),
-                current_step=len(self.buffers[i]),
-                k=infos[i].get('k', 1),
-                trajectory=infos[i].get('trajectory', '')                
-            )
-            # 去掉多余的\n
-            txt = re.sub('\n\n\n', '\n', txt).strip()
-            outputs.append(txt)
+            if "is_reflex" in infos[i]:
+                outputs.append(self.build_reflex_obs(i,obs,infos[i]))
+            elif "is_plan" in infos[i]:
+                outputs.append(self.build_plan_obs(i,obs,infos[i]))
+            else :
+                outputs.append(self.build_text_obs_default(i,obs, infos[i]))
         return outputs
 
-    def build_plan_obs(self, obs_list, infos, history_length=2):
-        outputs = []
-        for i, obs in enumerate(obs_list):
-            avail = infos[i].get('available_actions', [])
-            avail_str = ", ".join(avail)
-            txt = URBAN_PLAN_TEMPLATE.format(
-                task_description=self.task_info.get('task_description', 'Urban Planning'),
-                domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
-                task_target=self.task_info.get('task_target', 'build a city'),
-                initial_plan=infos[i].get('initial_plan', ''),
-                previous_plans=infos[i].get('previous_plans', ''),
-                reward_summary=infos[i].get('reward_summary', ''),
-                k=infos[i].get('k', 1),
-            )
-            # 去掉多余的\n
-            txt = re.sub('\n\n\n', '\n', txt).strip()
-            outputs.append(txt)
-        return outputs
 
-    def build_text_obs_default(self, obs_list, infos, init=False, history_length=2):
-        outputs = []
-        for i, obs in enumerate(obs_list):
-            avail = infos[i].get('available_actions', [])
-            avail_str = ", ".join(avail)
-            txt = URBAN_TEMPLATE.format(
-                task_description=self.task_info.get('task_description', 'Urban Planning'),
-                domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
-                task_target=self.task_info.get('task_target', 'build a city'),
-                data_schema=self.task_info.get('data_schema', 'urban planning data'),
-                action_space=self.task_info.get('action_space', 'actions available in urban planning'),
-                actions=avail_str,
-                current_step=len(self.buffers[i]),
-                data_text=obs
-            )
-            # 去掉多余的\n
-            txt = re.sub('\n\n\n', '\n', txt).strip()
-            outputs.append(txt)
-        return outputs
+    def build_reflex_obs(self, id, obs, info, history_length=2):
+        avail = info.get('available_actions', [])
+        avail_str = ", ".join(avail)
+        # only use parsed action 
+        # txt = URBAN_REFLECT_TEMPLATE.format(
+        #     task_description=self.task_info.get('task_description', 'Urban Planning'),
+        #     domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
+        #     task_target=self.task_info.get('task_target', 'build a city'),
+        #     action_space=self.task_info.get('action_space', 'actions available in urban planning'),
+        #     optional_previous_reflections=info.get('optional_previous_reflections', ''),
+        #     reward_summary=info.get('reward_summary', ''),
+        #     current_step=len(self.buffers[id]),
+        #     k=info.get('k', 1),
+        #     trajectory=info.get('trajectory', ''),# only use action
+        #     data_text=obs                
+        # )
+        # use the think and action
+        _stage_size = self.stage_size-2 
+        last_stage_actions = "\n".join(
+            f"Action {i+1} is  {'Correct' if item['valid'] == 1 else 'Incorrect'}: {item['action']}"
+            for i, item in enumerate(self.buffers[id][-_stage_size:])
+        )
+        txt = self.reflex_prompt.format(
+            task_description=self.task_info.get('task_description', 'Urban Planning'),
+            task_target=self.task_info.get('task_target', 'build a city'),
+            optional_previous_reflections=info.get('optional_previous_reflections', ''),
+            reward_summary=info.get('reward_summary', ''),
+            current_step=len(self.buffers[id]),
+            k=info.get('k', 1),
+            last_stage_actions= last_stage_actions,
+            data_text=obs                
+        )
+        # 去掉多余的\n
+        txt = re.sub('\n\n\n', '\n', txt).strip()
+        return txt
 
+    def build_plan_obs(self, id, obs, info, history_length=2):
+        avail = info.get('available_actions', [])
+        avail_str = ", ".join(avail)
+        
+        txt = self.plan_prompt.format(
+            env_name = self.env_name,
+            task_description=self.task_info.get('task_description', 'Urban Planning'),
+            task_target=self.task_info.get('task_target', 'build a city'),
+            initial_plan=info.get('initial_plan', ''),
+            previous_plans=info.get('previous_plans', ''),
+            reward_summary=info.get('reward_summary', ''),
+            k=info.get('k', 1),
+            data_text=obs
+        )
+        # 去掉多余的\n
+        txt = re.sub('\n\n\n', '\n', txt).strip()
+        return txt
+
+    def build_text_obs_default(self, id, obs, info, init=False, history_length=2):
+        avail = info.get('available_actions', [])
+        avail_str = ", ".join(avail)
+        txt = self.action_prompt.format(
+            task_description=self.task_info.get('task_description', 'Urban Planning'),
+            domain_knowledge=self.task_info.get('domain_knowledge', 'Urban planning domain knowledge'),
+            task_target=self.task_info.get('task_target', 'build a city'),
+            data_schema=self.task_info.get('data_schema', 'urban planning data'),
+            action_space=self.task_info.get('action_space', 'actions available in urban planning'),
+            actions=avail_str,
+            k=info.get('k',1),
+            stage_plan=info.get('stage_plan'," "),
+            current_step=len(self.buffers[id]),
+            data_text=obs
+        )
+        # 去掉多余的\n
+        txt = re.sub('\n\n\n', '\n', txt).strip()
+        return txt
 
 
 def make_envs(config):
@@ -705,88 +737,26 @@ def make_envs(config):
     if not isinstance(config.env.rollout.n, int):
         raise ValueError("config.env.rollout.n should be an integer")
     group_n = config.env.rollout.n if config.env.rollout.n > 0 else 1
-    if "gym_cards" in config.env.env_name.lower():
-        from agent_system.environments.env_package.gym_cards import build_gymcards_envs, gym_projection
-        _envs = build_gymcards_envs(env_name=config.env.env_name, seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, is_train=True)
-        _val_envs = build_gymcards_envs(env_name=config.env.env_name, seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False)
-        
-        projection_f = partial(gym_projection, env_name=config.env.env_name)
-        envs = GymCardEnvironmentManager(_envs, projection_f, config.env.env_name)
-        val_envs = GymCardEnvironmentManager(_val_envs, projection_f, config.env.env_name)
-        return envs, val_envs
-    elif "alfworld" in config.env.env_name.lower():
-        from agent_system.environments.env_package.alfworld import build_alfworld_envs, alfworld_projection
-        if config.env.env_name == 'alfworld/AlfredThorEnv':
-            alf_config_path = os.path.join(os.path.dirname(__file__), 'env_package/alfworld/configs/config_tw.yaml')
-        elif config.env.env_name == 'alfworld/AlfredTWEnv':
-            alf_config_path = os.path.join(os.path.dirname(__file__), 'env_package/alfworld/configs/config_tw.yaml')
-        else:
-            raise ValueError(f"Unsupported environment: {config.env.env_name}")
 
-        env_kwargs = {
-            'eval_dataset': 'eval_in_distribution', # 'eval_in_distribution' or 'eval_out_of_distribution'
-        }
-        _envs = build_alfworld_envs(alf_config_path, config.env.seed, config.data.train_batch_size, group_n, is_train=True, env_kwargs=env_kwargs)
-        _val_envs = build_alfworld_envs(alf_config_path, config.env.seed + 1000, config.data.val_batch_size, 1, is_train=False, env_kwargs=env_kwargs)
-        
-        projection_f = partial(alfworld_projection)
-        envs = AlfWorldEnvironmentManager(_envs, projection_f, config.env.env_name)
-        val_envs = AlfWorldEnvironmentManager(_val_envs, projection_f, config.env.env_name)
-        return envs, val_envs
-    elif "sokoban" in config.env.env_name.lower():
-        from agent_system.environments.env_package.sokoban import build_sokoban_envs, sokoban_projection
-        env_kwargs = {
-            'dim_room': config.env.sokoban.dim_room,
-            'num_boxes': config.env.sokoban.num_boxes,
-            'max_steps': config.env.max_steps,
-            'search_depth': config.env.sokoban.search_depth
-        }
-        _envs = build_sokoban_envs(config.env.seed, config.data.train_batch_size, group_n, mode=config.env.sokoban.mode, is_train=True, env_kwargs=env_kwargs)
-        _val_envs = build_sokoban_envs(config.env.seed + 1000, config.data.val_batch_size, 1, mode=config.env.sokoban.mode, is_train=False, env_kwargs=env_kwargs)
-        
-        projection_f = partial(sokoban_projection)
-        envs = SokobanEnvironmentManager(_envs, projection_f, config.env.env_name)
-        val_envs = SokobanEnvironmentManager(_val_envs, projection_f, config.env.env_name)
-        return envs, val_envs
-    elif "webshop" in config.env.env_name.lower():
-        from agent_system.environments.env_package.webshop import build_webshop_envs, webshop_projection
-        if config.env.webshop.use_small:
-            file_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_shuffle_1000.json')
-            attr_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_ins_v2_1000.json')
-        else:
-            file_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_shuffle.json')
-            attr_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_ins_v2.json')
-        env_kwargs = {
-                    'observation_mode': 'text', 
-                    'num_products': None, 
-                    'human_goals': config.env.webshop.human_goals,
-                    'file_path': file_path,
-                    'attr_path': attr_path
-                    }
-        _envs = build_webshop_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, is_train=True, env_kwargs=env_kwargs)
-        _val_envs = build_webshop_envs(seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False, env_kwargs=env_kwargs)
+    if "poi_placement_stage" in config.env.env_name.lower():
+        from agent_system.environments.env_package.poi_placement_stage import poi_projection
+        from agent_system.environments.env_package.poi_placement_stage import build_poi_envs
+        import time 
+        envs = build_poi_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={"location": "Qiaonan","max_steps": config.env.max_steps})
+        val_envs = build_poi_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"location": "Qiaonan","max_steps": config.env.max_steps})
 
-        projection_f = partial(webshop_projection)
-        envs = WebshopEnvironmentManager(_envs, projection_f, config.env.env_name)
-        val_envs = WebshopEnvironmentManager(_val_envs, projection_f, config.env.env_name)
+        projection_f = poi_projection  # 将文本结果映射为 A/B/C/D/E
+        envs = UrbanStageManager(envs, projection_f, config.data.stage_inner_size, config.env.env_name)
+        val_envs = UrbanStageManager(val_envs, projection_f, config.data.stage_inner_size, config.env.env_name)
         import time
-        time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1) # wait for the envs to be ready
-        return envs, val_envs
-    elif "appworld" in config.env.env_name.lower():
-        from agent_system.environments.env_package.appworld import build_appworld_envs, appworld_projection
-        _envs = build_appworld_envs(dataset_name='train', seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, start_server_id=0)
-        _val_envs = build_appworld_envs(dataset_name='test_normal', seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, start_server_id=config.data.train_batch_size*group_n)
-        
-        projection_f = partial(appworld_projection)
-        envs = AppWorldEnvironmentManager(_envs, projection_f, config.env.env_name)
-        val_envs = AppWorldEnvironmentManager(_val_envs, projection_f, config.env.env_name)
+        time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
         return envs, val_envs
     elif "poi_placement" in config.env.env_name.lower():
         from agent_system.environments.env_package.poi_placement import poi_projection
         from agent_system.environments.env_package.poi_placement import build_poi_envs
         import time 
-        envs = build_poi_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=1, env_kwargs={"location": "Qiaonan"})
-        val_envs = build_poi_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"location": "Qiaonan"})
+        envs = build_poi_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={"location": "Qiaonan","max_steps": config.env.max_steps})
+        val_envs = build_poi_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"location": "Qiaonan","max_steps": config.env.max_steps})
 
         projection_f = poi_projection  # 将文本结果映射为 A/B/C/D/E
         envs = UrbanEnvironmentManager(envs, projection_f, config.env.env_name)
@@ -795,10 +765,23 @@ def make_envs(config):
         import time
         time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
         return envs, val_envs
+    elif "road_planning_stage" in config.env.env_name.lower():
+        from agent_system.environments.env_package.road_planning_stage import road_projection, build_road_envs
+        import time 
+        envs = build_road_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={"max_steps": config.env.max_steps})
+        val_envs = build_road_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"max_steps": config.env.max_steps})
+
+        projection_f = road_projection  # 将文本结果映射为 A/B/C/D/E
+        envs = UrbanStageManager(envs, projection_f, config.data.stage_inner_size, config.env.env_name)
+        val_envs = UrbanStageManager(val_envs, projection_f, config.data.stage_inner_size, config.env.env_name)
+
+        import time
+        time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
+        return envs, val_envs
     elif "road_planning" in config.env.env_name.lower():
         from agent_system.environments.env_package.road_planning import road_projection, build_road_envs
         import time 
-        envs = build_road_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=1, env_kwargs={})
+        envs = build_road_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={})
         val_envs = build_road_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={})
 
         projection_f = road_projection  # 将文本结果映射为 A/B/C/D/E
@@ -808,13 +791,13 @@ def make_envs(config):
         import time
         time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
         return envs, val_envs
-    elif "traffic_signal" in config.env.env_name.lower():
-        from agent_system.environments.env_package.traffic_signal import signal_projection, build_signal_envs
+    elif "urban_planning_stage" in config.env.env_name.lower():
+        from agent_system.environments.env_package.urban_planning_stage import urban_projection, build_urban_envs
         import time 
-        envs = build_signal_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=1, env_kwargs={})
-        val_envs = build_signal_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={})
+        envs = build_urban_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={"max_steps": config.env.max_steps})
+        val_envs = build_urban_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"max_steps": config.env.max_steps})
 
-        projection_f = signal_projection  # 将文本结果映射为 A/B/C/D/E
+        projection_f = urban_projection  # 将文本结果映射为 A/B/C/D/E
         envs = UrbanEnvironmentManager(envs, projection_f, config.env.env_name)
         val_envs = UrbanEnvironmentManager(val_envs, projection_f, config.env.env_name)
 
@@ -824,7 +807,7 @@ def make_envs(config):
     elif "urban_planning" in config.env.env_name.lower():
         from agent_system.environments.env_package.urban_planning import urban_projection, build_urban_envs
         import time 
-        envs = build_urban_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=1, env_kwargs={})
+        envs = build_urban_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={})
         val_envs = build_urban_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={})
 
         projection_f = urban_projection  # 将文本结果映射为 A/B/C/D/E
@@ -834,15 +817,28 @@ def make_envs(config):
         import time
         time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
         return envs, val_envs
+    elif "route_planning_stage" in config.env.env_name.lower():
+        from agent_system.environments.env_package.route_planning_stage import route_projection, build_route_envs
+        import time 
+        envs = build_route_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={"max_steps":config.env.max_steps})
+        val_envs = build_route_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"max_steps":config.env.max_steps})
+
+        projection_f = route_projection  # 将文本结果映射为 A/B/C/D/E
+        envs = UrbanStageManager(envs, projection_f, config.data.stage_inner_size, config.env.env_name)
+        val_envs = UrbanStageManager(val_envs, projection_f, config.data.stage_inner_size, config.env.env_name)
+
+        import time
+        time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
+        return envs, val_envs
     elif "route_planning" in config.env.env_name.lower():
         from agent_system.environments.env_package.route_planning import route_projection, build_route_envs
         import time 
-        envs = build_route_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=1, env_kwargs={})
-        val_envs = build_route_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={})
+        envs = build_route_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, env_kwargs={"max_steps":100})
+        val_envs = build_route_envs(seed=config.env.seed+1000, env_num=config.data.val_batch_size, group_n=1, env_kwargs={"max_steps":100})
 
         projection_f = route_projection  # 将文本结果映射为 A/B/C/D/E
-        envs = UrbanEnvironmentManager(envs, projection_f, config.env.env_name)
-        val_envs = UrbanEnvironmentManager(val_envs, projection_f, config.env.env_name)
+        envs = UrbanStageManager(envs, projection_f, config.data.stage_inner_size, config.env.env_name)
+        val_envs = UrbanStageManager(val_envs, projection_f, config.data.stage_inner_size, config.env.env_name)
 
         import time
         time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1)
@@ -853,191 +849,8 @@ def make_envs(config):
 
 
 if __name__ == "__main__":
-    env_name = "traffic_signal"  # Change this to test different environments
-    env_name = "traffic_signal"  # Change this to test different environments
-    if env_name == "gym_cards":
-        # Test GymCardEnvironmentManager
-        env_num = 1
-        group_n = 1
-        env_num = 1
-        group_n = 1
-        from agent_system.environments.env_package.gym_cards import build_gymcards_envs, gym_projection
-        envs = build_gymcards_envs('gym_cards/EZPoints-v0', 0, env_num, group_n)
-        projection_f = partial(gym_projection, env_name='gym_cards/EZPoints-v0')
-        env_manager = GymCardEnvironmentManager(envs, projection_f, 'gym_cards/EZPoints-v0')
-        obs, infos = env_manager.reset()
-        for i in range(2):
-        for i in range(2):
-            random_actions = [f'"action": {np.random.randint(0, 10)}' for i in range(len(infos))]
-            random_actions = ['test fault'] * len(infos)  # replace with valid actions
-            random_actions = ['test fault'] * len(infos)  # replace with valid actions
-            obs, rewards, dones, infos = env_manager.step(random_actions)
-            print(obs)
-            print(obs)
-            env_manager.save_image(obs['image'], i)
-        print("completed")
-    elif env_name == "alfworld":
-        # Test AlfWorldEnvironmentManager
-        from agent_system.environments.env_package.alfworld import alfworld_projection
-        from agent_system.environments.env_package.alfworld import build_alfworld_envs
-        import time
-        alf_config_path = os.path.join(os.path.dirname(__file__), 'env_package/alfworld/configs/config_tw.yaml')
-        env_num = 1
-        group_n = 1
-        env_num = 1
-        group_n = 1
-        time1 = time.time()
-        envs = build_alfworld_envs(alf_config_path, seed=1, env_num=env_num, group_n=group_n)
-        # val_envs = build_alfworld_envs(alf_config_path, 1000, 4)
-        env_manager = AlfWorldEnvironmentManager(envs, alfworld_projection, 'alfworld/AlfredThorEnv')
-        time2 = time.time()
-        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
-        # val_env_manager = AlfWorldEnvironmentManager(val_envs, alfworld_projection, 'alfworld/AlfredTWEnv')
-        for k in range(1):
-        for k in range(1):
-            time1 = time.time()
-            obs, infos = env_manager.reset()
-            for i in range():
-            for i in range():
-                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
-                print("step: ", i)
-                random_actions = [np.random.choice(env_manager.envs.get_admissible_commands[i]) for i in range(len(env_manager.envs.get_admissible_commands))]
-                # step
-                random_actions = ['test fault']
-                print(random_actions)
-                random_actions = ['test fault']
-                print(random_actions)
-                obs, rewards, dones, infos = env_manager.step(random_actions)
-                print(obs)
-                print(obs)
-                if np.array(dones).any():
-                    print("Episode completed")
-
-                for k in range(len(infos)):
-                    assert infos[k]['won'] == False
-                if obs['image'] is not None:
-                    env_manager.save_image(obs['image'], i)
-                # print("obs['image'].shape: ", obs['image'].shape)
-            time2 = time.time()
-            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
-            print("completed")
-
-    elif env_name == "sokoban":
-        # Test SokobanEnvironmentManager
-        from agent_system.environments.env_package.sokoban import sokoban_projection
-        from agent_system.environments.env_package.sokoban import build_sokoban_envs
-        env_num = 2
-        group_n = 5
-        env_kwargs = {
-            'dim_room': (6, 6),
-            'num_boxes': 1,
-            'max_steps': 100,
-            'search_depth': 30
-        }
-        action_pools = {
-            1: "<action>up</action>",
-            2: "<action>down</action>",
-            3: "<action>left</action>",
-            4: "<action>right</action>",
-        }
-        # ['tiny_rgb_array', 'list', 'state', 'rgb_array']
-        envs = build_sokoban_envs(0, env_num, group_n, mode='rgb_array', is_train=True, env_kwargs=env_kwargs)
-        projection_f = partial(sokoban_projection)
-        env_manager = SokobanEnvironmentManager(envs, projection_f, 'sokoban')
-        obs, infos = env_manager.reset()
-        for i in range(100):
-            random_actions = [action_pools[np.random.randint(1, 5)] for i in range(len(infos))]
-            obs, rewards, dones, infos = env_manager.step(random_actions)
-            if obs['image'] is not None:
-                env_manager.save_image(obs['image'][0], i)
-            if np.array(dones).any():
-                print("Episode completed")
-    elif env_name == "webshop":
-        # Test WebshopEnvironmentManager
-        from agent_system.environments.env_package.webshop import webshop_projection
-        from agent_system.environments.env_package.webshop import build_webshop_envs
-        from agent_system.environments.env_package.webshop.webshop.web_agent_site.models import RandomPolicy
-        import time
-        env_num = 1
-        group_n = 1
-        env_num = 1
-        group_n = 1
-        time1 = time.time()
-        file_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_shuffle_1000.json')
-        attr_path = os.path.join(os.path.dirname(__file__), 'env_package/webshop/webshop/data/items_ins_v2_1000.json')
-        env_kwargs = {
-                    'observation_mode': 'text', 
-                    'num_products': None, 
-                    'human_goals': False,
-                    'file_path': file_path,
-                    'attr_path': attr_path
-                    }
-        envs = build_webshop_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs=env_kwargs, is_train=True)
-        # val_envs = build_webshop_envs(1000, 4)
-        env_manager = WebshopEnvironmentManager(envs, webshop_projection, 'webshop')
-        policy = RandomPolicy()
-        time2 = time.time()
-        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
-        # val_env_manager = AlfWorldEnvironmentManager(val_envs, alfworld_projection, 'alfworld/AlfredTWEnv')
-        for k in range(1):
-        for k in range(1):
-            time1 = time.time()
-            obs, infos = env_manager.reset()
-            for i in range(2):
-            for i in range(2):
-                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
-                print("step: ", i)
-                random_actions = ['<action>'+policy.forward(None, info['available_actions'])+'</action>' for info in infos]
-                # step
-                random_actions = ['test fault']
-                random_actions = ['test fault']
-                obs, rewards, dones, infos = env_manager.step(random_actions)
-                if np.array(dones).any():
-                    print("Episode completed")
-
-                if obs['image'] is not None:
-                    env_manager.save_image(obs['image'], i)
-                # print("obs['image'].shape: ", obs['image'].shape)
-            time2 = time.time()
-            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
-        print("completed")
-
-    elif env_name == "appworld":
-        # Test AppWorldEnvironmentManager
-        from agent_system.environments.env_package.appworld import appworld_projection
-        from agent_system.environments.env_package.appworld import build_appworld_envs
-        import time
-        env_num = 2
-        group_n = 5
-        time1 = time.time()
-        envs = build_appworld_envs(dataset_name='test_normal', max_interactions=50, seed=1, env_num=env_num, group_n=group_n)
-        # val_envs = build_alfworld_envs(alf_config_path, 1000, 4)
-        env_manager = AppWorldEnvironmentManager(envs, appworld_projection, 'appworld')
-        time2 = time.time()
-        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
-        # val_env_manager = AlfWorldEnvironmentManager(val_envs, alfworld_projection, 'alfworld/AlfredTWEnv')
-        for k in range(10):
-            time1 = time.time()
-            obs, infos = env_manager.reset()
-            for i in range(20):
-                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
-                print("step: ", i)
-                random_actions = ["print(apis.api_docs.show_api_doc(app_name='supervisor', api_name='show_account_passwords'))" for i in range(len(obs['text']))]
-                # print(apis.api_docs.show_api_descriptions(app_name='supervisor'))
-                # step
-                obs, rewards, dones, infos = env_manager.step(random_actions)
-                if np.array(dones).any():
-                    print("Episode completed")
-
-                for k in range(len(infos)):
-                    assert infos[k]['won'] == False
-                if obs['image'] is not None:
-                    env_manager.save_image(obs['image'], i)
-                # print("obs['image'].shape: ", obs['image'].shape)
-            time2 = time.time()
-            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
-        print("completed")
-    elif env_name == "poi_placement":
+    env_name = "urban_planning_stage"  # Change this to test different environments
+    if env_name == "poi_placement":
         from agent_system.environments.env_package.poi_placement import poi_projection
         from agent_system.environments.env_package.poi_placement import build_poi_envs
         import time 
@@ -1085,56 +898,15 @@ To determine the most suitable location for the new green region, we need to con
         for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
-            print(obs['text'][0])
-            for i in range(100):
+            for i in range(10):
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
                 print("step: ", i)
-                action = input("Please enter something: ") # replace with valid actions
-                random_actions = []
-                for j in range(len(obs['text'])):
-                    action_text = """<think>
+                action = random.choice(['A', 'B', 'C', 'D', 'E', 'F'])  # replace with valid actions
+                random_actions = ["""<think>
 To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
 </think>
-<action>random_action</action>"""
-                    action_text = action_text.replace("random_action",action)
-                    random_actions.append(action_text)
-                obs, rewards, dones, infos = env_manager.step(random_actions)
-                print(obs['text'][0])
+<action>7</action>""" for i in range(len(obs['text']))]
 
-                if np.array(dones).any():
-                    print("Episode completed")
-
-                if obs['image'] is not None:
-                    env_manager.save_image(obs['image'], i)
-                # print("obs['image'].shape: ", obs['image'].shape)
-            time2 = time.time()
-            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
-    elif env_name == "traffic_signal":
-        from agent_system.environments.env_package.traffic_signal import signal_projection, build_signal_envs
-        import time 
-        import random
-        env_num = 1
-        group_n = 1
-        time1 = time.time()
-        envs = build_signal_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={})
-        env_manager = UrbanEnvironmentManager(envs, signal_projection, 'traffic_signal')
-        time2 = time.time()
-        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
-        for k in range(1):
-            time1 = time.time()
-            obs, infos = env_manager.reset()
-            for i in range(160):
-                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
-                action = input("Please enter something: ") # replace with valid actions
-                # action = random.choice(["ETWT","ELWL","NTST","NLSL"])
-                random_actions = []
-                for j in range(len(obs['text'])):
-                    action_text = """<think>
-To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
-</think>
-<action>random_action</action>"""
-                    action_text = action_text.replace("random_action",action)
-                    random_actions.append(action_text)
                 obs, rewards, dones, infos = env_manager.step(random_actions)
 
                 if np.array(dones).any():
@@ -1143,16 +915,14 @@ To determine the most suitable location for the new green region, we need to con
                 if obs['image'] is not None:
                     env_manager.save_image(obs['image'], i)
                 # print("obs['image'].shape: ", obs['image'].shape)
-                i=i+1
             time2 = time.time()
-            print(rewards_sum)
             print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
     elif env_name == "urban_planning":
         from agent_system.environments.env_package.urban_planning import urban_projection, build_urban_envs
         import time 
         import random
         env_num = 1
-        group_n = 1
+        group_n = 4
         time1 = time.time()
         envs = build_urban_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={})
         env_manager = UrbanEnvironmentManager(envs, urban_projection, 'urban_planning')
@@ -1161,28 +931,19 @@ To determine the most suitable location for the new green region, we need to con
         for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
-            # print(obs['text'][0])
             for i in range(100):
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
                 print("step: ", i)
-                # action = input("Please enter something: ") # replace with valid actions
-                action = "feasible region 0"
-                random_actions = []
-                for j in range(len(obs['text'])):
-                    action_text = """<think>
+                random_actions = ["""<think>
 To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
 </think>
-<action>random_action</action>"""
-                    action_text = action_text.replace("random_action",action)
-                    random_actions.append(action_text)
+<action>feasible region 5</action>""" for i in range(len(obs['text']))]
 
                 obs, rewards, dones, infos = env_manager.step(random_actions)
-                # print(obs['text'][0])
                 print(rewards)
 
-                if np.array(dones).all():
+                if np.array(dones).any():
                     print("Episode completed")
-                    break
 
                 if obs['image'] is not None:
                     env_manager.save_image(obs['image'], i)
@@ -1203,21 +964,188 @@ To determine the most suitable location for the new green region, we need to con
         for k in range(1):
             time1 = time.time()
             obs, infos = env_manager.reset()
-            for i in range(10):
+            print(obs['text'][0])
+            for i in range(20):
                 # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
                 print("step: ", i)
-                random_actions = ["""<think>
+                action = input("Please enter something: ") # replace with valid actions
+                # action = "1"
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
 To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
 </think>
-<answer>
-{
-"summary": "The optimal road to enter next is road 667, which has a shorter route length and a lower congestion level compared to the other candidate roads.",
-"answer": "667"
-}
-</answer>""" for i in range(len(obs['text']))]
-                print(obs)
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
                 obs, rewards, dones, infos = env_manager.step(random_actions)
-                print(obs)
+                print(obs['text'][0])
+                print(rewards)
+
+                if np.array(dones).any():
+                    print("Episode completed")
+
+                if obs['image'] is not None:
+                    env_manager.save_image(obs['image'], i)
+                # print("obs['image'].shape: ", obs['image'].shape)
+            time2 = time.time()
+            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
+    elif env_name == "poi_placement_stage":
+        from agent_system.environments.env_package.poi_placement_stage import poi_projection
+        from agent_system.environments.env_package.poi_placement_stage import build_poi_envs
+        import time 
+        import random
+        env_num = 1
+        group_n = 1
+        time1 = time.time()
+        envs = build_poi_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={"location": "Qiaonan"})
+        env_manager = UrbanStageManager(envs, poi_projection,7,  'poi_placement')
+        time2 = time.time()
+        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
+        for k in range(1):
+            time1 = time.time()
+            obs, infos = env_manager.reset()
+            # print(obs['text'][0])
+            for i in range(20):
+                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
+                # print("step: ", i)
+                # action = input("Please enter something: ")  # replace with valid actions
+                action = "A"
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
+To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
+</think>
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
+
+                obs, rewards, dones, infos = env_manager.step(random_actions)
+                print(obs['text'][0])
+
+                if np.array(dones).any():
+                    print("Episode completed")
+
+                if obs['image'] is not None:
+                    env_manager.save_image(obs['image'], i)
+                # print("obs['image'].shape: ", obs['image'].shape)
+            time2 = time.time()
+            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
+        print("completed")
+    elif env_name == "road_planning_stage":
+        from agent_system.environments.env_package.road_planning_stage import road_projection, build_road_envs
+        import time 
+        import random
+        env_num = 1
+        group_n = 1
+        time1 = time.time()
+        envs = build_road_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={"max_steps": 100})
+        env_manager = UrbanStageManager(envs, road_projection,7, 'road_planning_stage')
+        time2 = time.time()
+        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
+        for k in range(1):
+            time1 = time.time()
+            obs, infos = env_manager.reset()
+            print(obs['text'][0])
+            for i in range(20):
+                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
+                # print("step: ", i)
+                action = input("Please enter something: ")  # replace with valid actions
+                # action = "A
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
+To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
+</think>
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
+
+                obs, rewards, dones, infos = env_manager.step(random_actions)
+                # print(obs['text'][0])
+                print("rewards: ", rewards)
+
+                if np.array(dones).any():
+                    print("Episode completed")
+
+                if obs['image'] is not None:
+                    env_manager.save_image(obs['image'], i)
+                # print("obs['image'].shape: ", obs['image'].shape)
+            time2 = time.time()
+            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
+    elif env_name == "urban_planning_stage":
+        from agent_system.environments.env_package.urban_planning_stage import urban_projection, build_urban_envs
+        import time 
+        import random
+        env_num = 1
+        group_n = 1
+        time1 = time.time()
+        envs = build_urban_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={"max_steps": 100})
+        env_manager = UrbanStageManager(envs, urban_projection,7, 'urban_planning_stage')
+        time2 = time.time()
+        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
+        for k in range(1):
+            time1 = time.time()
+            obs, infos = env_manager.reset()
+            print(obs['text'][0])
+            for i in range(20):
+                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
+                # print("step: ", i)
+                action = input("Please enter something: ")  # replace with valid actions
+                # action = "A
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
+To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
+</think>
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
+
+                obs, rewards, dones, infos = env_manager.step(random_actions)
+                print(obs['text'][0])
+                print("rewards: ", rewards)
+
+                if np.array(dones).any():
+                    print("Episode completed")
+
+                if obs['image'] is not None:
+                    env_manager.save_image(obs['image'], i)
+                # print("obs['image'].shape: ", obs['image'].shape)
+            time2 = time.time()
+            print(f"env_num: {env_num}, group_n: {group_n}, Time elapsed: ", time2 - time1)
+    elif env_name == "route_planning_stage":
+        from agent_system.environments.env_package.route_planning_stage import route_projection, build_route_envs
+        import time 
+        import random
+        env_num = 1
+        group_n = 1
+        time1 = time.time()
+        envs = build_route_envs(seed=1, env_num=env_num, group_n=group_n, env_kwargs={"max_steps": 100})
+        env_manager = UrbanStageManager(envs, route_projection, 12, 'route_planning_stage')
+        time2 = time.time()
+        print(f"env_num: {env_num}, group_n: {group_n}, init time: ", time2 - time1)
+        for k in range(1):
+            time1 = time.time()
+            obs, infos = env_manager.reset()
+            print(obs['text'][0])
+            for i in range(20):
+                # get random actions from admissible 'valid' commands (not available for AlfredThorEnv)
+                # print("step: ", i)
+                action = input("Please enter something: ")  # replace with valid actions
+                # action = "A
+                random_actions = []
+                for j in range(len(obs['text'])):
+                    action_text = """<think>
+To determine the most suitable location for the new green region, we need to consider the accessibility of all residential regions. We should prioritize placing the green region in a feasible region that maximizes the number of residential regions within a 15-minute walk (approximately 900 meters) and ensures that the residential regions are well-connected to the green region.
+</think>
+<action>random_action</action>"""
+                    action_text = action_text.replace("random_action",action)
+                    random_actions.append(action_text)
+
+                obs, rewards, dones, infos = env_manager.step(random_actions)
+                print(obs['text'][0])
+                print("rewards: ", rewards)
 
                 if np.array(dones).any():
                     print("Episode completed")

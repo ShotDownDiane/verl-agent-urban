@@ -10,6 +10,120 @@ from verl import DataProto
 import uuid
 
 # ---------------------------------------------------------- #
+# ------------------------- SGRPO -------------------------- #
+# ---------------------------------------------------------- #
+
+import numpy as np
+import torch
+
+def compute_stage_discounted_returns(batch: DataProto, gamma: float):
+
+    rewards = batch.non_tensor_batch['rewards'].astype(np.float32)
+    traj_uids = batch.non_tensor_batch['traj_uid']  # e.g., "traj123::1"
+    active_masks = batch.non_tensor_batch['active_masks'].astype(np.float32)
+    print("REWARDS***************************")
+    print(rewards)
+
+    all_returns = np.zeros_like(rewards)
+
+    # 拆分 traj_id 和 segment index k
+    parsed = [uid.split("::") for uid in traj_uids]
+    traj_ids = np.array([p[0] for p in parsed])
+    traj_ks = np.array([int(p[1]) for p in parsed])
+
+    unique_traj_ids = np.unique(traj_ids)
+
+    for tid in unique_traj_ids:
+        traj_mask = (traj_ids == tid)
+        traj_indices = np.where(traj_mask)[0]
+        ks_for_traj = traj_ks[traj_mask]
+
+        # 找出所有阶段
+        unique_ks = sorted(np.unique(ks_for_traj))
+        stage_returns = {}
+
+        # 第一步：计算每一段的 raw reward sum（不加权）
+        for k in unique_ks:
+            seg_mask = (traj_ids == tid) & (traj_ks == k)
+            seg_indices = np.where(seg_mask)[0]
+            seg_rewards = rewards[seg_indices]
+            stage_returns[k] = np.sum(seg_rewards)
+
+        # 第二步：从后往前做折扣和累计
+        cumulative_discounted_return = 0
+        for k in reversed(unique_ks):
+            discounted = (gamma ** k) * stage_returns[k]
+            cumulative_discounted_return += discounted
+
+            # 将 G_k 分配给所有该段的 step
+            seg_mask = (traj_ids == tid) & (traj_ks == k)
+            seg_indices = np.where(seg_mask)[0]
+            all_returns[seg_indices] = cumulative_discounted_return
+    print("STAGE RETURNS***************************")
+    print(all_returns)
+    return torch.tensor(all_returns, dtype=torch.float32, device=batch.batch['input_ids'].device)
+
+
+
+
+
+def compute_stage_discounted_returns2(batch: DataProto, gamma: float):
+    rewards = batch.non_tensor_batch['rewards'].astype(np.float32)
+    traj_uids = batch.non_tensor_batch['traj_uid']
+    active_masks = batch.non_tensor_batch['active_masks'].astype(np.float32)
+    
+    # for i in range(len(traj_uids)):
+    #     traj_uids[i] = traj_uids[i].split("::")[0]  
+
+    returns_by_traj = {}
+    unique_traj_uids = np.unique(traj_uids)
+
+    print("REWARDS***************************")
+    print(rewards)
+    
+    for uid in unique_traj_uids:
+        print(f"Processing trajectory UID: {uid}")
+        # Get indices for this trajectory
+        traj_indices = np.where(traj_uids == uid)[0]
+        print(f"Indices for UID {uid}: {traj_indices}")
+        
+        # Extract rewards and masks for this trajectory
+        traj_rewards = rewards[traj_indices]
+        print(f"Rewards for UID {uid}: {traj_rewards}")
+        traj_active_masks = active_masks[traj_indices]
+        print(f"Active masks for UID {uid}: {traj_active_masks}")
+        assert traj_active_masks.all(), "active_masks should be all 1s for the same trajectory"
+        
+        # Locate stage reward positions (non-zero rewards)
+        stage_positions = np.where(traj_rewards != 0)[0]
+        print(f"Stage positions for UID {uid}: {stage_positions}")
+        
+        # Compute discounted returns from each stage reward toward the front
+        traj_returns = np.zeros_like(traj_rewards)
+        sum_traj_rewards = np.sum(traj_rewards)
+        for i in reversed(stage_positions):
+            running_return = 0
+            for j in reversed(range(i + 1)):
+                # running_return = traj_rewards[j] + gamma * running_return
+                # traj_returns[j] = running_return  # Overwrite earlier value
+                traj_returns[j] = sum_traj_rewards
+        print(f"Computed returns for UID {uid}: {traj_returns}")
+        # Store returns for this trajectory
+        returns_by_traj[uid] = traj_returns
+
+    # Recombine into full batch
+    all_returns = np.zeros_like(rewards)
+    for i, uid in enumerate(traj_uids):
+        traj_indices = np.where(traj_uids == uid)[0]
+        idx_in_traj = np.where(traj_indices == i)[0][0]
+        all_returns[i] = returns_by_traj[uid][idx_in_traj]
+    
+    all_returns = torch.tensor(all_returns, dtype=torch.float32, device=batch.batch['input_ids'].device)
+    print("STAGE RETURNS***************************")
+    print(all_returns)
+    return all_returns
+
+# ---------------------------------------------------------- #
 # --------------- General Functions of GiGPO --------------- #
 # ---------------------------------------------------------- #
 def to_hashable(x):

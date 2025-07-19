@@ -10,6 +10,12 @@ import traci
 from .env_utils import parse_rou_file, get_edge_info, get_congestion_level, get_autonomous_vehicle_observation, update_route, get_env_change_text
 from .read_utils import load_json, dump_json
 from .urban import decision_making
+from .. import utils
+import json
+import copy
+import random
+
+root_dir = utils.get_root_dir()
 
 class Simulation:
     def __init__(self, location, sumo_config_file, route_file, road_info_file, adjacency_file, step_size=1.0, max_steps=1000, worker_port=10000):
@@ -40,8 +46,8 @@ class Simulation:
         self.worker_port = worker_port
         self.traci_label = None
         self.traci_conn = None
-        if not os.path.exists("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/History"):
-            os.mkdir("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/History")
+        if not os.path.exists(f"{root_dir}/agent_system/environments/env_package/route_planning/History"):
+            os.mkdir(f"{root_dir}/agent_system/environments/env_package/route_planning/History")
 
     def initialize(self):
         """
@@ -77,7 +83,7 @@ class Simulation:
 
 
 class RoutePlanningEnv:
-    def __init__(self, location, sumo_config_file, route_file, road_info_file, adjacency_file, step_size=180.0, max_steps=43200, reward_scale=1000, worker_port=10000):
+    def __init__(self, location, sumo_config_file, route_file, road_info_file, adjacency_file, step_size=180.0, max_steps=43200, reward_scale=1000, worker_port=10000, max_action_steps=100):
         """
         Initialize the Route Planning Environment.
         :param location: Location of the simulation.
@@ -91,6 +97,35 @@ class RoutePlanningEnv:
         self.simulation = Simulation(location, sumo_config_file, route_file, road_info_file, adjacency_file,
                                      step_size, max_steps, worker_port)
         self.reward_scale = reward_scale
+        self.max_steps = max_action_steps
+
+        # stage setting
+        self.step_index = 0
+        self.stage_step = 0
+        self.stage_size = 5
+        self.step_size_per_stage = 12
+        self.trajectory_history = []
+        self.reflection_history = []
+        self.stage_plans = []
+        self.final_score = None
+        self.reward_wights = {
+            "arrived_vehicles": 1.0,
+            "average_traveling_time": 1.0,
+        }
+        self.weight_manager = utils.WeightManager(list(self.reward_wights.values()))
+        weight_values = self.weight_manager.get_weights()
+        self.reward_wights = {
+            "arrived_vehicles": weight_values[0],
+            "average_traveling_time": weight_values[1],
+        }
+        self.reward_scales = {
+            "arrived_vehicles": 50,
+            "average_travel_time": 500,
+            "average_traveling_time": 500,
+        }
+
+        with open(f"{root_dir}/agent_system/environments/env_package/route_planning_stage/Data/initial_plans.json", "r") as f:
+            self.init_plans = json.load(f)
         
 
     def check_valid_reset(self, vehicle_ids, autonomous_vehicles):
@@ -125,6 +160,24 @@ class RoutePlanningEnv:
         """
         Reset the environment for a new simulation run.
         """
+        if self.step_index > 0: # 表示不是第一次，需要更新weight
+            performance = [self.final_score["arrived_vehicles"],self.final_score["average_traveling_time"]]
+            wights_values = self.weight_manager.update(performance)
+            self.reward_wights = {
+                "arrived_vehicles": wights_values[0],
+                "average_traveling_time": wights_values[1],
+            }
+        # Reset the stage environmen
+        self.step_index = 0
+        self.stage_step = 0
+        self.stage_size = 5
+        self.step_size_per_stage = 12
+        self.trajectory_history = []
+        self.reflection_history = []
+        self.stage_plans = []
+        self.final_score = None
+        self.fault_times = 0
+        self.stage_evaluation_infos = []
 
         self.autonomous_vehicles = set()
         self.edges = None
@@ -166,7 +219,8 @@ class RoutePlanningEnv:
         goal_edge = self._current_state["edge_info"][self.decision_order]
         group_state = f"You are controling the {self.decision_order+1}th autonomous vehicle, and total vehicle number is {self.vehicle_size}. The goal of vehicle  {self.decision_order+1} is {goal_edge}\n"
         text_obs = group_state + text_obs
-        return text_obs, {"available_actions": self._current_state["candidate_roads"][self.decision_order].split("/")}
+        self.init_plan = random.choice(self.init_plans)
+        return text_obs, {"available_actions": self._current_state["candidate_roads"][self.decision_order].split("/"), "stage_plan": self.init_plan, "k": self.stage_step}
     
     def update_state(self):
 
@@ -234,7 +288,126 @@ class RoutePlanningEnv:
             return random.choice(option_pools)
 
     
-    def step(self, action = None):
+    def step(self, action):
+        """
+        Step function to take an action in the environment.
+        Converts LLM action to environment action and steps the base environment.
+        """
+        # 如果是reflection阶段，直接返回反思结果
+        self.step_index+=1
+        if (self.step_index % self.step_size_per_stage) == (self.step_size_per_stage - 2):
+            obs, reward, terminated, truncated, info = self.reflection_step(action)
+        # 如果是planning阶段，直接返回规划结果
+        elif self.step_index % self.step_size_per_stage == (self.step_size_per_stage - 1) and self.step_index != 0:
+            obs, reward, terminated, truncated, info = self.planning_step(action)
+        elif self.step_index % self.step_size_per_stage == 0 and self.step_index != 0:
+            print(f"planning:{action}")
+            self.stage_plans.append(action)
+            self.stage_step += 1
+            reward = self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            self._temp_action_infos[4]["stage_plan"] = action
+            self._temp_action_infos[4]["k"] = self.stage_step
+            obs, reward, terminated, truncated, info = self._temp_action_infos[0], reward, self._temp_action_infos[2], self._temp_action_infos[3], self._temp_action_infos[4] 
+        else:
+            obs, reward, terminated, truncated, info = self.action_step(action)
+            info["stage_plan"] = self.stage_plans[-1] if self.stage_plans else self.init_plan
+            info["k"] = self.stage_step
+        
+        if terminated or truncated or (self.step_index >= self.max_steps):
+            # 进行最终评估
+            evaluation_info = self.stage_evaluation()
+            self.final_score = evaluation_info
+            reward += self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            # 记录最终的评估信息
+            info["evaluation_info"] = evaluation_info
+            for key, value in self.reward_wights.items():
+                info["weight_"+key] = value
+        
+        return obs, reward, terminated, truncated, info
+    
+    def get_reflection_obs(self) -> str:
+        """
+        Implements s_ref^{(k)} = Reflection(s_ref^{<k}, tau^{(k)}, R_stage^{(k)})
+        """
+        # Gather history
+        
+        Tk = self.stage_step * self.step_size_per_stage
+        Tk_plus_1 = (self.stage_step + 1) * self.step_size_per_stage
+        past_reflections = self.reflection_history[:self.stage_step]  # s_ref^{<k}
+        print(f"Tk: {Tk}, Tk_plus_1: {Tk_plus_1}")
+        print(self.trajectory_history)
+        print("*" * 20)
+        stage_trajectory = self.trajectory_history[Tk:Tk_plus_1]      # τ^{(k)}
+        evaluation_info = self.stage_evaluation()
+        previous_evaluation = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"arrived_vehicles": "none", "average_traveling_time":"none"}  # R_stage^{(k)}
+        changes= {
+            "arrived_vehicles": previous_evaluation["arrived_vehicles"] + " -> " + str(evaluation_info["arrived_vehicles"]),
+            "average_traveling_time": previous_evaluation["average_traveling_time"] + " -> " + str(evaluation_info["average_traveling_time"]),
+        }
+
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in evaluation_info.items()
+        )
+        # 记录变化
+        evaluation_summary += "\nChanges: " + ", ".join(
+            f"{key}: {changes[key]}" for key in changes
+        )
+
+        self.stage_evaluation_infos.append(evaluation_info)
+
+        # Format natural language input
+
+        reflection_prompt = (
+            f"Stage {self.stage_step} has ended.\n"
+            f"Stage evaluation summary: {evaluation_summary}\n"
+        )
+        if past_reflections:
+            reflection_prompt += "Previous reflections:\n" + "\n".join(past_reflections)
+
+        return reflection_prompt
+
+    def get_stage_plan_obs(self) -> str:
+        """
+        Implements g^{(k+1)} = Plan(g^{(1)}, s_ref^{(<=k)}, R_stage^{(k)})
+        """
+        g_1 = self.init_plan                       # g^{(1)}
+        reflection_history = self.reflection_history
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in previous_reward.items()
+        )
+        # Format natural language input
+        planning_prompt = (
+            f"You are now entering stage {self.stage_step+1}.\n"
+            f"Previous reflections:\n" + "\n".join(reflection_history) + "\n"
+            f"Last stage reward summary: {evaluation_summary}\n"
+        )
+        return planning_prompt
+    
+    def stage_reward_function(self, evaluation_info):
+        reward = 0 # 要全部变成+
+        reward += evaluation_info["arrived_vehicles"] * self.reward_wights["arrived_vehicles"]
+        reward += evaluation_info["average_traveling_time"] * self.reward_wights["average_traveling_time"]
+        return reward
+
+    def reflection_step(self, llm_action):
+        self.trajectory_history.append(llm_action)
+        self._temp_action_infos=self.action_step(llm_action) # 暂时存起来，等reflection阶段结束后再返回
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        return self.get_reflection_obs(), self._temp_action_infos[1], False, False, {"is_reflex": True, "initial_plan": self.init_plan, "k": self.stage_step, "benefit_info": previous_reward}
+    
+    def planning_step(self, llm_action):
+        print(f"reflextion:{llm_action}")
+        self.reflection_history.append(llm_action)
+        previous_plans_text = "No previous plan" if len(self.stage_plans) == 0 else ",".join(self.stage_plans)
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        return self.get_stage_plan_obs(), 0, False, False, {"is_plan": True, "initial_plan": self.init_plan, "previous_plans": previous_plans_text,"k": self.stage_step, "benefit_info": previous_reward}
+
+    def action_step(self, action) -> dict:
+        """Take a step in the environment."""
+        # env step
+        # parse action
+        self.trajectory_history.append(action)
         action = self._parse_action(action, self._current_state["candidate_roads"][self.decision_order].split("/"))
         if self.decision_order == self.vehicle_size-1:
             self.decisions.append(action)
@@ -281,8 +454,6 @@ class RoutePlanningEnv:
             # 计算reward
             reward = self.reward_function()
         else:
-
-
             self.decisions.append(action)
             self.decision_order += 1
             text_obs = self._current_state["data_texts"][self.decision_order]
@@ -335,6 +506,33 @@ class RoutePlanningEnv:
         reward = -total_travel_time/self.reward_scale  # Negative reward for longer travel times
 
         return reward
+    
+    def stage_evaluation(self):
+
+        arrived_vehicles = len(self.vehicle_end_times) 
+        
+        total_end_travel_time = sum(
+            self.vehicle_end_times[veh_id] - self.vehicle_start_times.get(veh_id, 0)
+            for veh_id in self.vehicle_end_times
+        )
+
+        average_travel_time = total_end_travel_time / len(self.vehicle_end_times) if self.vehicle_end_times else 0
+
+        traveling_time = sum(
+            self._current_state["time"] - self.vehicle_start_times.get(veh_id, 0) if veh_id not in self.vehicle_end_times else self.vehicle_end_times[veh_id] - self.vehicle_start_times.get(veh_id, 0)
+            for veh_id in self._current_state["vehicle_ids"]
+        )
+
+
+        num_traveling = len(self.vehicle_start_times) - len(self.vehicle_end_times)
+        average_traveling_time = traveling_time / num_traveling if num_traveling > 0 else 0     
+
+        evaluation_info = {
+            "arrived_vehicles": round(arrived_vehicles / self.reward_scales["arrived_vehicles"], 2),
+            "average_traveling_time": round(- average_traveling_time / self.reward_scales["average_traveling_time"],3),
+        }
+
+        return evaluation_info
 
 
     def get_observation(self):
@@ -457,11 +655,12 @@ def build_route_envs(
 ):
     """Mirror *build_sokoban_envs* so higher‑level code can swap seamlessly."""
     location = "Manhattan"
-    sumo_config = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_sumo_config.sumocfg"
-    route_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_od_0.01.rou.alt.xml"
-    road_info_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_road_info.json"
-    adjacency_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_adjacency_info.json"
-    task_info_file = "/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/task_info.json"
+    sumo_config = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_sumo_config.sumocfg"
+    route_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_od_0.01.rou.alt.xml"
+    road_info_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_road_info.json"
+    adjacency_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_adjacency_info.json"
+    task_info_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/task_info.json"
+    max_action_steps = env_kwargs.get("max_steps", 100)
 
     env_kwargs = {
         "location": location,
@@ -470,7 +669,8 @@ def build_route_envs(
         "road_info_file": road_info_file,
         "adjacency_file": adjacency_file,
         "step_size": 180,
-        "max_steps": 9000
+        "max_steps": 9000,
+        "max_action_steps": max_action_steps,
     }
     
     return RouteMultiProcEnv(

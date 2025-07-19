@@ -201,6 +201,9 @@ class CityEnv:
         self._cached_life_circle_info = info['life_circle_info']
         self._cached_concept_info = info['concept_info']
         self._frozen = True
+    
+    def get_stage_reward_info(self) -> Tuple[float, Dict]:
+        return self._reward_info_fn(self._plc, 'land_use')
 
     def get_reward_info(self) -> Tuple[float, Dict]:
         """

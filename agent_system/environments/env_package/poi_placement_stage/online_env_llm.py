@@ -3,6 +3,9 @@ import numpy as np
 from . import evaluation_framework_plus as ef
 from .online_env_tensor import StationPlacement
 from jinja2 import Template
+import json
+import random
+from .. import utils
 
 
 class LLMWrapperEnv(Env):
@@ -12,6 +15,7 @@ class LLMWrapperEnv(Env):
 
     def __init__(self, **env_kwargs):
         super(LLMWrapperEnv, self).__init__()
+        self.max_steps = env_kwargs.pop('max_steps', 100)  # Default to 100 if not provided
         self.base_env = StationPlacement(**env_kwargs)
         self.action_space = spaces.Discrete(5)  # A-E mapped to 0-4
         self.observation_space = spaces.Text(5120)  # Dummy placeholder; actual output is string
@@ -20,23 +24,36 @@ class LLMWrapperEnv(Env):
         self.old_node_benefit_info = None
         self.fault_times = 0
         self.new_node_benefit_info = None
+        self.step_index = 0
         self.stage_step = 0
         self.stage_size = 5
-        self.step_size_per_stage = 6
+        self.step_size_per_stage = 7
         self.trajectory_history = []
         self.reflection_history = []
         self.stage_plans = []
+        self.final_score = None
         self.reward_wights = {
             "coverage": 1.0,
             "cost": 0.5
         }
-            
-        self.init_plans = json.loads("./Data/initial_plan.json")
-        format_prompt = "/root/autodl-tmp/verl-agent-urban/agent_system/environments/env_package/poi_placement/Data/ustbench.jinja"
-        with open(format_prompt, encoding="utf-8") as f:
-                self.format_prompt = f.read()
+        self.weight_manager = utils.WeightManager(list(self.reward_wights.values()))
+        weight_values = self.weight_manager.get_weights()
+        self.reward_wights = {
+            "coverage": weight_values[0],
+            "cost": weight_values[1]
+        }
+        root_dir = utils.get_root_dir()
+        with open(f"{root_dir}/agent_system/environments/env_package/poi_placement_stage/Data/initial_plans.json", "r") as f:
+            self.init_plans = json.load(f)
 
     def reset(self, seed=None, options=None):
+        if self.step_index > 0: # 表示不是第一次，需要更新weight
+            performance = [self.final_score["cov"], self.final_score["cos"]]
+            wights_values = self.weight_manager.update(performance)
+            self.reward_wights = {
+                "coverage": wights_values[0],
+                "cost": wights_values[1]
+            }
         obs, _ = self.base_env.reset(seed=int(seed))
         my_benefit, my_cost, charg_time, wait_time, travel_time = ef.existing_score(self.base_env.plan_instance.plan,self.base_env.node_list)
         self.old_node_benefit_info = {
@@ -51,11 +68,14 @@ class LLMWrapperEnv(Env):
         self.stage_plans = []
         self.stage_step = 0
         self.fault_times = 0
+        self.step_index = 0
+        self.final_score = None
         self.new_node_benefit_info = None
         self.stage_evaluation_infos = []
         self.init_plan = random.choice(self.init_plans)
+        self.stage_plans.append(self.init_plan)
         text_obs = self._generate_llm_observation()
-        return text_obs, {"available_actions": ["A", "B", "C", "D", "E"], "benefit_info": self.old_node_benefit_info, "initial_plan": self.init_plan}
+        return text_obs, {"available_actions": ["A", "B", "C", "D", "E"], "benefit_info": self.old_node_benefit_info, "stage_plan": self.init_plan, "k": self.stage_step}
 
     def convert_llm_action_to_env_action(self, llm_action):
         """
@@ -90,21 +110,32 @@ class LLMWrapperEnv(Env):
         Implements s_ref^{(k)} = Reflection(s_ref^{<k}, tau^{(k)}, R_stage^{(k)})
         """
         # Gather history
-        Tk = stage_k * self.step_size_per_stage
-        Tk_plus_1 = (stage_k + 1) * self.step_size_per_stage
-        past_reflections = self.reflection_history[:stage_k]  # s_ref^{<k}
+        
+        Tk = self.stage_step * self.step_size_per_stage
+        Tk_plus_1 = (self.stage_step + 1) * self.step_size_per_stage
+        past_reflections = self.reflection_history[:self.stage_step]  # s_ref^{<k}
         stage_trajectory = self.trajectory_history[Tk:Tk_plus_1]      # τ^{(k)}
         evaluation_info = self.base_env.stage_evaluation()          # R_stage^{(k)}
+        previous_evaluation = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"cov": 0, "cos": 0}
+        changes= {
+            "coverage": str(previous_evaluation["cov"]) + "->" +  str(evaluation_info["cov"]),
+            "cost": str(previous_evaluation["cos"]) + "->" + str(evaluation_info["cos"]),
+        }
+
         evaluation_summary = ", ".join(
-            f"{key}: {value:.2f}" for key, value in evaluation_info.items()
+            f"{key}: {value:.3f}" for key, value in evaluation_info.items()
+        )
+        # 记录变化
+        evaluation_summary += "\nChanges: " + ", ".join(
+            f"{key}: {changes[key]}" for key in changes
         )
 
         self.stage_evaluation_infos.append(evaluation_info)
 
         # Format natural language input
+
         reflection_prompt = (
-            f"Stage {stage_k} has ended.\n"
-            f"Trajectory of actions taken:\n{trajectory}\n"
+            f"Stage {self.stage_step} has ended.\n"
             f"Stage evaluation summary: {evaluation_summary}\n"
         )
         if past_reflections:
@@ -117,18 +148,18 @@ class LLMWrapperEnv(Env):
         """
         Implements g^{(k+1)} = Plan(g^{(1)}, s_ref^{(<=k)}, R_stage^{(k)})
         """
-        g_1 = self.initial_plan                       # g^{(1)}
-        reflection_history = self.reflection_history  # s_ref^{(<=k)}
+        g_1 = self.init_plan                       # g^{(1)}
+        reflection_history = self.reflection_history
         previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"cov": 0, "cos": 0}  # R_stage^{(k)}
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in previous_reward.items()
+        )
         # Format natural language input
         planning_prompt = (
-            f"You are now entering stage {stage_k_plus_1}.\n"
-            f"Initial strategy: {g_1}\n"
+            f"You are now entering stage {self.stage_step+1}.\n"
             f"Previous reflections:\n" + "\n".join(reflection_history) + "\n"
-            f"Last stage reward summary: {previous_reward}\n"
-            f"Based on these, plan a high-level strategy for the current stage."
+            f"Last stage reward summary: {evaluation_summary}\n"
         )
-
         return planning_prompt
     
     def stage_reward_function(self, evaluation_info):
@@ -140,12 +171,13 @@ class LLMWrapperEnv(Env):
     def reflection_step(self, llm_action):
         self.trajectory_history.append(llm_action)
         self._temp_action_infos=self.action_step(llm_action) # 暂时存起来，等reflection阶段结束后再返回
-        self.stage_step += 1
-        return self.get_reflection_obs(), self._temp_action_infos[1], False, False, {"is_reflection": True, "available_actions": ["A", "B", "C", "D", "E"]}
+        return self.get_reflection_obs(), self._temp_action_infos[1], False, False, {"is_reflex": True, "initial_plan": self.init_plan, "k": self.stage_step, "benefit_info": self.old_node_benefit_info}
     
     def planning_step(self, llm_action):
+        print(f"reflextion:{llm_action}")
         self.reflection_history.append(llm_action)
-        return self.get_stage_plan_obs(), 0, False, False, {"is_planning": True, "available_actions": ["A", "B", "C", "D", "E"]}
+        previous_plans_text = "No previous plan" if len(self.stage_plans) == 0 else ",".join(self.stage_plans)
+        return self.get_stage_plan_obs(), 0, False, False, {"is_plan": True, "initial_plan": self.init_plan, "previous_plans": previous_plans_text,"k": self.stage_step, "benefit_info": self.old_node_benefit_info}
         
     def step(self, action):
         """
@@ -153,18 +185,33 @@ class LLMWrapperEnv(Env):
         Converts LLM action to environment action and steps the base environment.
         """
         # 如果是reflection阶段，直接返回反思结果
-        if self.stage_step % self.step_size_per_stage == self.step_size_per_stage - 1:
-            return self.reflection_step(action)
+        self.step_index+=1
+        if (self.step_index % self.step_size_per_stage) == (self.step_size_per_stage - 2):
+            obs, reward, terminated, truncated, info = self.reflection_step(action)
         # 如果是planning阶段，直接返回规划结果
-        elif self.stage_step % self.step_size_per_stage == 0:
-            return self.planning_step(action)
-        elif self.stage_step % self.step_size_per_stage == 1:
+        elif self.step_index % self.step_size_per_stage == (self.step_size_per_stage - 1) and self.step_index != 0:
+            obs, reward, terminated, truncated, info = self.planning_step(action)
+        elif self.step_index % self.step_size_per_stage == 0 and self.step_index != 0:
+            print(f"planning:{action}")
             self.stage_plans.append(action)
             self.stage_step += 1
             reward = self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
-            return self._temp_action_infos[0], reward, self._temp_action_infos[2], self._temp_action_infos[3], self._temp_action_infos[4] 
+            self._temp_action_infos[4]["stage_plan"] = action
+            self._temp_action_infos[4]["k"] = self.stage_step
+            obs, reward, terminated, truncated, info = self._temp_action_infos[0], reward, self._temp_action_infos[2], self._temp_action_infos[3], self._temp_action_infos[4] 
         else:
-            return self.action_step(action)
+            obs, reward, terminated, truncated, info = self.action_step(action)
+        
+        if terminated or truncated or (self.step_index >= self.max_steps):
+            # 进行最终评估
+            evaluation_info = self.base_env.stage_evaluation()
+            self.final_score = evaluation_info
+            reward += self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            info["benefit_info"] = evaluation_info
+            for key, value in self.reward_wights.items():
+                info["weight_"+key] = value
+        
+        return obs, reward, terminated, truncated, info
 
     def action_step(self, llm_action):
         """
@@ -176,7 +223,8 @@ class LLMWrapperEnv(Env):
         """
         self.trajectory_history.append(llm_action)
         self.previous_action = self._parse_decision(llm_action)
-        action = self.convert_llm_action_to_env_action(llm_action)
+        action = self._parse_decision(llm_action)
+        action = self.convert_llm_action_to_env_action(action)
         # 连续错误3次后，默认创建一个充电站
         if action == -1:
             self.fault_times += 1
@@ -185,7 +233,7 @@ class LLMWrapperEnv(Env):
                 self.fault_times = 0
             else:
                 text_obs = self._generate_llm_observation()
-                return text_obs, 0, False, False, {"benefit_info": self.old_node_benefit_info, "available_actions": ["A", "B", "C", "D", "E"]}
+                return text_obs, 0, False, False, {"benefit_info": self.new_node_benefit_info, "available_actions": ["A", "B", "C", "D", "E"], "stage_plan": self.stage_plans[self.stage_step], "k": self.stage_step}
         # Reset fault times on valid action
         self.fault_times = 0
         print(f"LLM action: {llm_action}, converted to env action: {action}")
@@ -195,6 +243,9 @@ class LLMWrapperEnv(Env):
         self.new_node_benefit_info = info["benefit_info"]
         text_obs = self._generate_llm_observation()
         info["available_actions"] = ["A", "B", "C", "D", "E"]
+        info["stage_plan"] = self.stage_plans[self.stage_step]
+        info["k"] = self.stage_step
+        info["success"] = int(terminated)
         return text_obs, reward, terminated, truncated, info
 
     def render(self):

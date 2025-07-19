@@ -3,6 +3,7 @@ import glob
 import os
 from typing import Text, Dict
 import random
+from ...utils import get_root_dir
 
 def get_file_path(file_path):
     # hostname = socket.gethostname()
@@ -17,8 +18,6 @@ def load_yaml(file_path):
     assert(len(files) == 1)
     cfg = yaml.safe_load(open(files[0], 'r'))
     return cfg
-
-
 
 class LLM_debug:
     def __init__(self, llm_path_or_name, batch_size, task_info):
@@ -62,6 +61,10 @@ class LLM_debug:
 
         return self_reflections
 
+
+
+
+
 class Config:
 
     def __init__(self, cfg: Text, slum_name: Text, global_seed: int, tmp: bool, root_dir: Text,
@@ -74,7 +77,8 @@ class Config:
             cfg = cfg_dict
         else:
             cwd = os.getcwd()
-            file_path = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/Data/{cfg}.yaml"
+            root_dir = get_root_dir()
+            file_path = f"{root_dir}/agent_system/environments/env_package/road_planning/Data/{cfg}.yaml"
             cfg = load_yaml(file_path)
         # create dirs
         self.root_dir = os.path.join(cwd, 'tmp') if tmp else root_dir

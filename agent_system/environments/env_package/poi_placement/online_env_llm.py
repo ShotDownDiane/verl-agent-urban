@@ -20,9 +20,6 @@ class LLMWrapperEnv(Env):
         self.old_node_benefit_info = None
         self.fault_times = 0
         self.new_node_benefit_info = None
-        format_prompt = "/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/poi_placement/Data/ustbench.jinja"
-        with open(format_prompt, encoding="utf-8") as f:
-                self.format_prompt = f.read()
 
     def reset(self, seed=None, options=None):
         obs, _ = self.base_env.reset(seed=int(seed))

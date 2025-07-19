@@ -35,6 +35,7 @@ def visualise_stations(my_graph, my_plan, my_filepath):
     """
     Create plot of the charging station distribution
     """
+    
     station_list = []
     for station in my_plan:
         station_list.append(station[0][0])
@@ -59,7 +60,7 @@ if __name__ == '__main__':
 
     G = ox.load_graphml("Data/Graph/" + ort + "/" + ort + ".graphml")
 
-    with (open("./Results/" + ort + "/plan_RL.pkl", "rb")) as f:
+    with (open("/share/mas/zhangzhixiang/verl-agent-urban/agent_system/environments/env_package/poi_placement_stage/Data/Graph/Qiaonan/existing_plan_Qiaonan.pkl", "rb")) as f:
         plan = pickle.load(f)
     os.makedirs("./Images/Result_Plots/" + ort, exist_ok=True)
     visualise_stations(G, plan, "./Images/Result_Plots/" + ort + "/RL_" + ort + ".png")

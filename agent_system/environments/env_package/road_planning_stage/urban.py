@@ -1,5 +1,8 @@
 import json
 import copy
+from .. import utils
+
+root_dir = utils.get_root_dir()
 
 def load_json(file):
     try:
@@ -9,12 +12,12 @@ def load_json(file):
         raise e
     return data
 
-OVERALL_TEMPLATE = load_json("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/prompts/prompts/agent_prompt_template.json")["template"]
-decision_making_template = load_json("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/prompts/prompts/decision_making_template.json")["template"]
+OVERALL_TEMPLATE = load_json(f"{root_dir}/agent_system/environments/prompts/prompts/agent_prompt_template.json")["template"]
+decision_making_template = load_json(f"{root_dir}/agent_system/environments/prompts/prompts/decision_making_template.json")["template"]
 
 
 def decision_making(sample_info, answer_option_form,task):
-    TASK_INFO_PATH = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/Data/task_info.json"
+    TASK_INFO_PATH = f"{root_dir}/agent_system/environments/env_package/road_planning/Data/task_info.json"
     task_info = load_json(TASK_INFO_PATH)
     overall_template = OVERALL_TEMPLATE.replace("<task_description>", task_info["task_description"])
     overall_template = overall_template.replace("<data_schema>", task_info["data_schema"])

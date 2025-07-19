@@ -11,12 +11,18 @@ import numpy as np
 import pandas as pd
 import torch
 import swanlab as wandb
+import re
+import json
+import random
 
+from .. import utils
 from .utils.config import Config
 from .envs import CityEnv
 from .urban import decision_making
 
 warnings.simplefilter(action='ignore', category=FutureWarning)
+
+ROOT_DIR = utils.get_root_dir()
 
 def tensorfy(np_list, device=torch.device('cpu')):
     if isinstance(np_list[0], list):
@@ -48,7 +54,8 @@ def create_logger(filename, file_handle=True):
     return logger
 
 class UrbanEnvironment:
-    def __init__(self, cfg, root_dir, tmp, agent_type, global_seed, iteration):
+    def __init__(self, cfg, root_dir, tmp, agent_type, global_seed, iteration, max_steps=1000):
+        self.max_steps = max_steps
         self.root_dir = root_dir
         self.cfg_name = cfg
         self.tmp = tmp
@@ -65,8 +72,37 @@ class UrbanEnvironment:
         self.service_types = ['outside', 'feasible', 'road', 'boundary', 'residential', 'business', 'office', 'green', 'green', 'school', 'hospital', 'hospital', 'recreation']
         self.service_types_with_size = ['outside', 'feasible', 'road', 'boundary', 'residential', 'business', 'office', 'green_l', 'green_s', 'school', 'hospital_l', 'hospital_s', 'recreation']
 
+        
+        # stage setting
+        self.step_index = 0
+        self.stage_step = 0
+        self.stage_size = 5
+        self.step_size_per_stage = 7
+        self.trajectory_history = []
+        self.reflection_history = []
+        self.stage_plans = []
+        self.final_score = None
+        self.reward_wights = {
+            "service": 1.0,  # 服务连接数
+            "greenness": 1.0,  # 绿化率
+        }
+        self.weight_manager = utils.WeightManager(list(self.reward_wights.values()))
+        weight_values = self.weight_manager.get_weights()
+        self.reward_wights = {
+            "service": weight_values[0],
+            "greenness": weight_values[1],
+        }
+
+        with open(f"{ROOT_DIR}/agent_system/environments/env_package/urban_planning_stage/Data/initial_plans.json", "r") as f:
+            self.init_plans = json.load(f)
+
+
     def setup_env(self):
         self.env = CityEnv(self.cfg)
+        # self.env.visualize(
+        #     True,
+        #     "/share/mas/zhangzhixiang/verl-agent-urban/agent_system/environments/env_package/urban_planning_stage/Data/initial_plans.svg",
+        # )
         self.numerical_feature_size = self.env.get_numerical_feature_size()
         self.node_dim = self.env.get_node_dim()
     
@@ -87,9 +123,29 @@ class UrbanEnvironment:
             self.thread_loggers.append(
                 create_logger(os.path.join(cfg.log_dir, f'log_{"train" if self.training else "eval"}_{i}.txt'),
                               file_handle=True))
+                            
     
     def reset(self,seed=None):
         """Reset the environment."""
+        if self.step_index > 0: # 表示不是第一次，需要更新weight
+            performance = [self.final_score["service"], self.final_score["greenness"]]
+            wights_values = self.weight_manager.update(performance)
+            self.reward_wights = {
+                "service": wights_values[0],
+                "greenness": wights_values[1],
+            }
+        # Reset the stage environmen
+        self.step_index = 0
+        self.stage_step = 0
+        self.stage_size = 5
+        self.step_size_per_stage = 7
+        self.trajectory_history = []
+        self.reflection_history = []
+        self.stage_plans = []
+        self.final_score = None
+        self.fault_times = 0
+        self.stage_evaluation_infos = []
+
         self.env.reset(seed=seed)
 
         # get_observation
@@ -108,23 +164,151 @@ class UrbanEnvironment:
         }
         # decision making
         obs = data_text
-        info = {"data_text": data_text,"available_actions": available_options}
+        self.init_plan = random.choice(self.init_plans)
+        info = {"data_text": data_text,"available_actions": available_options, "stage_plan": self.init_plan, "k": self.stage_step}
         return obs, info
     
-    def step(self, action=None):
+    def step(self, action):
+        """
+        Step function to take an action in the environment.
+        Converts LLM action to environment action and steps the base environment.
+        """
+        # 如果是reflection阶段，直接返回反思结果
+        self.step_index+=1
+        if (self.step_index % self.step_size_per_stage) == (self.step_size_per_stage - 2):
+            obs, reward, terminated, truncated, info = self.reflection_step(action)
+        # 如果是planning阶段，直接返回规划结果
+        elif self.step_index % self.step_size_per_stage == (self.step_size_per_stage - 1) and self.step_index != 0:
+            obs, reward, terminated, truncated, info = self.planning_step(action)
+        elif self.step_index % self.step_size_per_stage == 0 and self.step_index != 0:
+            print(f"planning:{action}")
+            self.stage_plans.append(action)
+            self.stage_step += 1
+            reward = self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            self._temp_action_infos[4]["stage_plan"] = action
+            self._temp_action_infos[4]["k"] = self.stage_step
+            obs, reward, terminated, truncated, info = self._temp_action_infos[0], reward, self._temp_action_infos[2], self._temp_action_infos[3], self._temp_action_infos[4] 
+        else:
+            obs, reward, terminated, truncated, info = self.action_step(action)
+            info["stage_plan"] = self.stage_plans[-1] if self.stage_plans else self.init_plan
+            info["k"] = self.stage_step
+        
+        if terminated or truncated or (self.step_index >= self.max_steps):
+            # 进行最终评估
+            new_env = copy.deepcopy(self.env)
+            final_rewards, rewards_info = new_env.get_stage_reward_info()
+            evaluation_info = {
+                "service": rewards_info["life_circle"],
+                "greenness": rewards_info["greenness"]
+            }
+            self.final_score = evaluation_info
+            reward += self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            # 记录最终的评估信息
+            info["evaluation_info"] = evaluation_info
+            for key, value in self.reward_wights.items():
+                info["weight_"+key] = value
+        
+        return obs, reward, terminated, truncated, info
+    
+    def get_reflection_obs(self) -> str:
+        """
+        Implements s_ref^{(k)} = Reflection(s_ref^{<k}, tau^{(k)}, R_stage^{(k)})
+        """
+        # Gather history
+        
+        Tk = self.stage_step * self.step_size_per_stage
+        Tk_plus_1 = (self.stage_step + 1) * self.step_size_per_stage
+        past_reflections = self.reflection_history[:self.stage_step]  # s_ref^{<k}
+        print(f"Tk: {Tk}, Tk_plus_1: {Tk_plus_1}")
+        print(self.trajectory_history)
+        print("*" * 20)
+        stage_trajectory = self.trajectory_history[Tk:Tk_plus_1]      # τ^{(k)}
+        new_env = copy.deepcopy(self.env)
+        final_rewards, rewards_info = new_env.get_stage_reward_info()
+        evaluation_info = {
+            "service": round(rewards_info["life_circle"],3),
+            "greenness": round(rewards_info["greenness"],3)
+        }
+        previous_evaluation = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"service": "none", "greenness":"none"}  # R_stage^{(k)}
+        changes= {
+            "service": str(previous_evaluation["service"]) + " -> " + str(evaluation_info["service"]),
+            "greenness": str(previous_evaluation["greenness"]) + " -> " + str(evaluation_info["greenness"]),
+        }
+
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in evaluation_info.items()
+        )
+        # 记录变化
+        evaluation_summary += "\nChanges: " + ", ".join(
+            f"{key}: {changes[key]}" for key in changes
+        )
+
+        self.stage_evaluation_infos.append(evaluation_info)
+
+        # Format natural language input
+
+        reflection_prompt = (
+            f"Stage {self.stage_step} has ended.\n"
+            f"Stage evaluation summary: {evaluation_summary}\n"
+        )
+        if past_reflections:
+            reflection_prompt += "Previous reflections:\n" + "\n".join(past_reflections)
+
+        return reflection_prompt
+
+    def get_stage_plan_obs(self) -> str:
+        """
+        Implements g^{(k+1)} = Plan(g^{(1)}, s_ref^{(<=k)}, R_stage^{(k)})
+        """
+        g_1 = self.init_plan                       # g^{(1)}
+        reflection_history = self.reflection_history
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in previous_reward.items()
+        )
+        # Format natural language input
+        planning_prompt = (
+            f"You are now entering stage {self.stage_step+1}.\n"
+            f"Previous reflections:\n" + "\n".join(reflection_history) + "\n"
+            f"Last stage reward summary: {evaluation_summary}\n"
+        )
+        return planning_prompt
+    
+    def stage_reward_function(self, evaluation_info):
+        reward = 0 # 要全部变成+
+        reward += evaluation_info["service"] * self.reward_wights["service"]
+        reward += evaluation_info["greenness"] * self.reward_wights["greenness"]
+        return reward
+
+    def reflection_step(self, llm_action):
+        self.trajectory_history.append(llm_action)
+        self._temp_action_infos=self.action_step(llm_action) # 暂时存起来，等reflection阶段结束后再返回
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        return self.get_reflection_obs(), self._temp_action_infos[1], False, False, {"is_reflex": True, "initial_plan": self.init_plan, "k": self.stage_step, "benefit_info": previous_reward}
+    
+    def planning_step(self, llm_action):
+        print(f"reflextion:{llm_action}")
+        self.reflection_history.append(llm_action)
+        previous_plans_text = "No previous plan" if len(self.stage_plans) == 0 else ",".join(self.stage_plans)
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        return self.get_stage_plan_obs(), 0, False, False, {"is_plan": True, "initial_plan": self.init_plan, "previous_plans": previous_plans_text,"k": self.stage_step, "benefit_info": previous_reward}
+
+    def action_step(self, action) -> dict:
         """Take a step in the environment."""
         # env step
         # parse action
-        if action is None:
+        self.trajectory_history.append(action)
+        origin_action = action
+        if action is not None:
             action = action.replace("_", " ")
             m = re.search(r'feasible region \d+', action)
-            if m != -1:
+            if m:
                 action = m.group(0) 
-
+        
         if action in self._current_state["available_options"]:
             action = self._current_state["available_edges"][self._current_state["available_options"].index(action)]
         else:
-            if self.fault_times < 3:
+            if self.fault_times < 1:
                 self.fault_times += 1
                 print(f"Invalid action: {action}. Using the first available edge instead.")
                 env_feedbacks=f"Because your last action {action} is invalid, the environment will not be updated. Please try again.\n"
@@ -132,6 +316,9 @@ class UrbanEnvironment:
                 info = {
                     "data_text": data_text,
                     "available_actions": self._current_state["available_options"],
+                    "won": 0,
+                    "service":0,
+                    "greenness":0
                 }
                 return data_text, -0.1, False, False, info
             else:            
@@ -144,12 +331,19 @@ class UrbanEnvironment:
         _, all_regions = self.get_region_data_text(graph, residential_regions, service_regions, feasible_regions)
         env_feedbacks = self.get_env_feedback(residential_regions, self._current_state["last_all_regions"], self._current_state["last_residential_region"])
 
-        feedback_text = ""
+        feedback_text = f"After you action build {self.service_types[self._current_state['land_use_type']]} in {origin_action}, the environment has been changed:\n"
+        flag = False
         for service in self.service_types[5:]:
             service_distance_decreases = []
             for region in env_feedbacks:
                 service_distance_decreases.append(env_feedbacks[region][service])
-            feedback_text += f"Distance decrease to {service}: {round(np.mean(service_distance_decreases) * 100, 2)}%\n"
+            
+            if len(service_distance_decreases) > 0 and np.mean(service_distance_decreases) != 0: 
+                flag = True
+                feedback_text += f"Distance decrease to {service}: {round(np.mean(service_distance_decreases) * 100), 2}%\n"
+        if not flag:
+            feedback_text += "Nothing happend.\n"
+        feedback_text += "\n"
     
         # get_observation'
         if self.env._stage == "done":
@@ -178,9 +372,6 @@ class UrbanEnvironment:
         info = {
             "data_text": data_text,
             "available_actions": available_options,
-            "won":0,
-            "service": 0,
-            "greenness": 0
         }
 
         done = self.env._stage == "done"
@@ -196,18 +387,23 @@ class UrbanEnvironment:
 
         final_obs = feedback_text + data_text
         
-        return final_obs, reward, done, done, info
+        return final_obs, reward, done, False, info
     
     def get_env_feedback(self, new_residential_regions, all_regions, residential_regions):
         feedbacks = {}
+
         for j, residential_region in new_residential_regions.iterrows():
             for service in self.service_types[5:]:
                 origin_service_distance = residential_regions[f'distance_to_{service}'][j]
                 new_service_distance = new_residential_regions[f'distance_to_{service}'][j]
                 if all_regions['service_idx'][j] not in feedbacks:
-                    feedbacks[all_regions['service_idx'][j]] = {
-                        service: (origin_service_distance - new_service_distance) / origin_service_distance
-                    }
+                    feedbacks[all_regions['service_idx'][j]]={}
+
+                if np.isinf(origin_service_distance):
+                    if np.isinf(new_service_distance):
+                        feedbacks[all_regions['service_idx'][j]][service] = 0
+                    else:
+                        feedbacks[all_regions['service_idx'][j]][service] = 0
                 else:
                     feedbacks[all_regions['service_idx'][j]][service] = (
                             (origin_service_distance - new_service_distance) / origin_service_distance)
@@ -247,14 +443,19 @@ class UrbanEnvironment:
         node_gdf2node_dict = {gdf_index: node for node, gdf_index in node_graph2gdf_dict.items()}
 
         feasible_regions = gdf[gdf['type'] == 1]
-        distance_to_feasible_regions = []
+        samples = []
         for j, fea_region in feasible_regions.iterrows():
-            try:
-                distance_to_feasible_regions.append([j, nx.shortest_path_length(ir_sub_graph, target_residential_region, j, weight='weight')])
-            except nx.NetworkXNoPath:
-                distance_to_feasible_regions.append([j, np.inf])
+            area = round(feasible_regions.area[j] / 1_000_000, 4)
+            if area >= round(land_use_type['area'] / 1_000_000, 4):
+                samples.append([j])
+        # distance_to_feasible_regions = []
+        # for j, fea_region in feasible_regions.iterrows():
+        #     try:
+        #         distance_to_feasible_regions.append([j, nx.shortest_path_length(ir_sub_graph, target_residential_region, j, weight='weight')])
+        #     except nx.NetworkXNoPath:
+        #         distance_to_feasible_regions.append([j, np.inf])
 
-        samples = sorted(distance_to_feasible_regions, key=lambda x: x[1])
+        # samples = sorted(distance_to_feasible_regions, key=lambda x: x[1])
 
         options = [all_regions.service_idx[sample[0]] for sample in samples]
         option_ids = [sample[0] for sample in samples]
@@ -295,8 +496,6 @@ class UrbanEnvironment:
         # get the options
         option_text = "[" + ", ".join([f"{all_regions['service_idx'][available_option_ids[i]]}" for i in range(len(available_option_ids))]) + "]"
         data_text = (f"{region_text}\n\n"
-                     f"Feasible regions to plan:\n"
-                     f"{option_text}\n\n"
                      f"The next service to be built:\n"
                      f"{land_use} (with {round(land_use_type['area'] / 1000000, 4)}km²)")
         answer_option_form = "\"" + "/".join([all_regions['service_idx'][available_option_ids[i]] for i in range(len(available_option_ids))]) + "\""
@@ -326,29 +525,60 @@ class UrbanEnvironment:
             else:
                 feasible_regions.at[i, "service_idx"] = service_idx_str
             all_regions.at[i, "service_idx"] = service_idx_str
-
-        # observation preparation
+        # === 固定区域 ===
         residential_region_texts = []
         for i, res_region in residential_regions.iterrows():
             area = residential_regions.area[i]
-            residential_region_texts.append(f"{residential_regions.service_idx[i]}:\n"
-                                            f"- area: {round(area/1000000, 4)}km²")
-
-        feasible_region_texts = []
-        for i, feasible_region in feasible_regions.iterrows():
-            area = feasible_regions.area[i]
-            feasible_region_texts.append(f"{feasible_regions.service_idx[i]}:\n"
-                                         f"- area: {round(area/1000000, 4)}km²")
+            region_id = residential_regions.service_idx[i]
+            region_id_id = region_id.split(" ")[-1]
+            residential_region_texts.append(
+                f"ID: {region_id_id}:\n"
+                f"- area: {round(area / 1_000_000, 4)} km²"
+            )
 
         service_region_texts = []
         for i, service_region in service_regions.iterrows():
             area = service_regions.area[i]
-            service_region_texts.append(f"{service_regions.service_idx[i]}:\n"
-                                        f"- area: {round(area/1000000, 4)}km²")
+            region_id = service_regions.service_idx[i]
+            region_id_id = region_id.split(" ")[-1]
+            service_region_texts.append(
+                f"ID: {region_id_id}:\n"
+                f"- area: {round(area / 1_000_000, 4)} km²"
+            )
 
-        edges_str = [f"({all_regions.service_idx[u]}, {all_regions.service_idx[v]}, {round(d['weight'], 2)}m)" for u, v, d in graph.edges(data=True)]
-        adj_info_text = f"Connectivity of regions:\n[{', '.join(edges_str)}]"
-        region_text = "\n\n".join(feasible_region_texts + residential_region_texts + service_region_texts + [adj_info_text])
+        # === 可变区域 ===
+        feasible_region_texts = []
+        for i, feasible_region in feasible_regions.iterrows():
+            area = feasible_regions.area[i]
+            region_id = feasible_regions.service_idx[i]
+            region_id_id = region_id.split(" ")[-1]
+            # 找到与该 feasible region 相连的所有邻居 region_id
+            connected_regions = [
+                all_regions.service_idx[u] for u, v in graph.edges(i, data=False)
+                if all_regions.service_idx[v] == region_id
+            ] + [
+                all_regions.service_idx[v] for u, v in graph.edges(i, data=False)
+                if all_regions.service_idx[u] == region_id
+            ]
+            connected_regions = list(set(connected_regions))  # 去重
+            
+            conn_str = ", ".join([f"{rid}" for rid in connected_regions])
+
+            feasible_region_texts.append(
+                f"ID: {region_id_id}:\n"
+                f"- area: {round(area / 1_000_000, 4)} km²\n"
+                f"- connected regions: {conn_str if conn_str else 'None'}"
+            )
+
+        # === 合并文本 ===
+        region_text = (
+            "Residential Regions\n" +
+            "\n".join(residential_region_texts) +
+            "\n\nService Regions\n" +
+            "\n".join(service_region_texts) +
+            "\n\nFeasible Regions\n" +
+            "\n".join(feasible_region_texts)
+        )
 
         return region_text, all_regions
     
@@ -358,7 +588,6 @@ class UrbanEnvironment:
         residential_regions = entity_dict[entity_dict['type'] == 4].copy()
         service_regions = entity_dict[entity_dict['type'].isin(list(range(5, 13)))].copy()
         feasible_regions = entity_dict[entity_dict['type'] == 1].copy()
-
         # QA: Topology
         # calculate distance to service
 
@@ -498,6 +727,7 @@ def build_urban_envs(
     agent_type = "rule-centralized"
     global_seed = seed
     iteration = "0"
+    max_steps = env_kwargs.get("max_steps", 1000)
 
     env_kwargs = {
         "cfg": cfg,
@@ -506,6 +736,7 @@ def build_urban_envs(
         "agent_type": agent_type,
         "global_seed": global_seed,
         "iteration": iteration,
+        "max_steps": max_steps
     }
     
     return UrbanMultiProcEnv(

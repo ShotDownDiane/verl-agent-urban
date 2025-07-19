@@ -82,7 +82,7 @@ def poi_projection(actions: List[str]):
                 continue
 
             # Extract just the content between the tags
-            extracted_action = actions[i][start_idx + len(start_tag):end_idx].strip().upper()
+            extracted_action = actions[i][start_idx + len(start_tag):end_idx].strip()
             
             actions[i] = extracted_action
             valids[i] = 1

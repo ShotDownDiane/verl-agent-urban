@@ -463,11 +463,11 @@ class StationPlacement(gym.Env):
                                                  self.plan_instance.norm_wait, self.plan_instance.norm_travel)
         evaluation_info = {
             "score": new_score,
-            "benefit": benefit,
-            "cost": cost,
-            "charge_time": charge_time,
-            "wait_time": wait_time,
-            "travel_time": travel_time
+            "cov": benefit,
+            "cos": cost,
+            "chg": charge_time,
+            "wat": wait_time,
+            "tra": travel_time
         }
 
         return evaluation_info

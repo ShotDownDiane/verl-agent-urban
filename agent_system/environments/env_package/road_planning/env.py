@@ -688,6 +688,7 @@ class RoadMultiProcEnv(Env):
             w.close.remote()
             ray.kill(w)
 
+from .. import utils
 def build_road_envs(
     seed: int = 0,
     env_num: int = 1,
@@ -697,7 +698,8 @@ def build_road_envs(
 ):
     """Mirror *build_sokoban_envs* so higher‑level code can swap seamlessly."""
     slum_name = 'CapeTown1'
-    root_dir = '/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/logs'
+    root_dir = utils.get_root_dir()
+    root_dir = f'{root_dir}/agent_system/environments/env_package/road_planning/logs'
     cfg = Config('demo', slum_name, seed, False, root_dir)
     env_kwargs = {
         "cfg": cfg

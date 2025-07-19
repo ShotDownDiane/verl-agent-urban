@@ -121,19 +121,24 @@ class EnvironmentManagerBase:
             if batch_item['active_masks']:
                 info = total_infos[batch_idx][i]
                 won_value = 0
-                if self.env_name=="poi_placement":
+                if self.env_name=="poi_placement" or self.env_name=="poi_placement_stage":
+                    print(info)
                     won_value = info['benefit_info']['score']
                     won_value1 = info['benefit_info']['cov']
                     won_value2 = info['benefit_info']['cos']
                     won_value3 = info['benefit_info']['wat']
                     won_value4 = info['benefit_info']['tra']
                     won_value5 = info['benefit_info']['chg']
+                    weights1 = info['weight_coverage']
+                    weights2 = info['weight_cost']
                     success['success_rate'].append(won_value)
                     success['success_rate_coverage'].append(won_value1)
                     success['success_rate_cost'].append(won_value2)
                     success['success_rate_waiting_time'].append(won_value3)
                     success['success_rate_travel_time'].append(won_value4)
                     success['success_rate_charging_time'].append(won_value5)
+                    success['success_rate_weights_coverage'].append(weights1)
+                    success['success_rate_weights_cost'].append(weights2)
                 elif self.env_name == "road_planning":
                     won_value = info['num_roads']
                     won_value1 = info['avg_dist']

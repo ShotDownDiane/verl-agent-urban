@@ -10,6 +10,9 @@ import traci
 from .env_utils import parse_rou_file, get_edge_info, get_congestion_level, get_autonomous_vehicle_observation, update_route, get_env_change_text
 from .read_utils import load_json, dump_json
 from .urban import decision_making
+from .. import utils
+
+root_dir = utils.get_root_dir()
 
 class Simulation:
     def __init__(self, location, sumo_config_file, route_file, road_info_file, adjacency_file, step_size=1.0, max_steps=1000, worker_port=10000):
@@ -40,8 +43,8 @@ class Simulation:
         self.worker_port = worker_port
         self.traci_label = None
         self.traci_conn = None
-        if not os.path.exists("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/History"):
-            os.mkdir("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/History")
+        if not os.path.exists(f"{root_dir}/agent_system/environments/env_package/route_planning/History"):
+            os.mkdir(f"{root_dir}/agent_system/environments/env_package/route_planning/History")
 
     def initialize(self):
         """
@@ -457,11 +460,11 @@ def build_route_envs(
 ):
     """Mirror *build_sokoban_envs* so higher‑level code can swap seamlessly."""
     location = "Manhattan"
-    sumo_config = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_sumo_config.sumocfg"
-    route_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_od_0.01.rou.alt.xml"
-    road_info_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_road_info.json"
-    adjacency_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_adjacency_info.json"
-    task_info_file = "/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/route_planning/Data/task_info.json"
+    sumo_config = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_sumo_config.sumocfg"
+    route_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_od_0.01.rou.alt.xml"
+    road_info_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_road_info.json"
+    adjacency_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/Road_Network/{location}_adjacency_info.json"
+    task_info_file = f"{root_dir}/agent_system/environments/env_package/route_planning/Data/task_info.json"
 
     env_kwargs = {
         "location": location,

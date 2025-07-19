@@ -1,7 +1,0 @@
-{
-  "task_description": "You will analyze a user’s historical stay records and predict their visiting patterns.",
-  "data_schema": "- History: The user's historical travel sequence over the past 30 days.\n- Recent: The user's recent visit sequence.\n- trajectory: A list of tuples (POI, weekday, time), representing user visits.\n- adjacency: A list of tuples (POI_1, POI_2, distance), representing spatial relationships between POIs.",
-  "domain_knowledge": "- Consider both the spatial dependencies between POI visits and the temporal patterns in visit timing and weekdays.\n- Use your reasoning skill to solve this problem. DO NOT write any code or algorithms.",
-  "task_target": "predict the top-10 POIs the user will most likely visit next based on their recent visits throughout the same day. Please answer 10 POI IDs.",
-  "task_output_type": "prediction"
-}

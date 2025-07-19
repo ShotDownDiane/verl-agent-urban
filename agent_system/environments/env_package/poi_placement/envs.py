@@ -4,6 +4,7 @@ import gymnasium as gym
 from gymnasium import Env
 import numpy as np
 from .online_env_llm import LLMWrapperEnv  # 你之前定义的 LLMWrapperEnv
+from .. import utils
 
 @ray.remote(num_cpus=0.25)
 class PoiWorker:
@@ -77,9 +78,10 @@ def build_poi_envs(
     """Mirror *build_sokoban_envs* so higher‑level code can swap seamlessly."""
 
     location = env_kwargs.get("location", "default_location")
-    graph_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/poi_placement/Data/Graph/{location}/{location}.graphml"
-    node_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/poi_placement/Data/Graph/{location}/nodes_extended_{location}.txt"
-    plan_file = f"/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/poi_placement/Data/Graph/{location}/existingplan_{location}.pkl"
+    root_dir = utils.get_root_dir()
+    graph_file = f"{root_dir}/agent_system/environments/env_package/poi_placement/Data/Graph/{location}/{location}.graphml"
+    node_file = f"{root_dir}/agent_system/environments/env_package/poi_placement/Data/Graph/{location}/nodes_extended_{location}.txt"
+    plan_file = f"{root_dir}/agent_system/environments/env_package/poi_placement/Data/Graph/{location}/existingplan_{location}.pkl"
     env_kwargs = {
         "my_graph_file": graph_file,
         "my_node_file": node_file,

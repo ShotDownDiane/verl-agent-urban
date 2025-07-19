@@ -114,11 +114,17 @@ class UrbanEnvironment:
     def step(self, action=None):
         """Take a step in the environment."""
         # env step
-        origin_action = action
+        # parse action
+        if action is None:
+            action = action.replace("_", " ")
+            m = re.search(r'feasible region \d+', action)
+            if m != -1:
+                action = m.group(0) 
+
         if action in self._current_state["available_options"]:
             action = self._current_state["available_edges"][self._current_state["available_options"].index(action)]
         else:
-            if self.fault_times < 1:
+            if self.fault_times < 3:
                 self.fault_times += 1
                 print(f"Invalid action: {action}. Using the first available edge instead.")
                 env_feedbacks=f"Because your last action {action} is invalid, the environment will not be updated. Please try again.\n"
@@ -126,9 +132,6 @@ class UrbanEnvironment:
                 info = {
                     "data_text": data_text,
                     "available_actions": self._current_state["available_options"],
-                    "won": 0,
-                    "service":0,
-                    "greenness":0
                 }
                 return data_text, -0.1, False, False, info
             else:            
@@ -141,19 +144,12 @@ class UrbanEnvironment:
         _, all_regions = self.get_region_data_text(graph, residential_regions, service_regions, feasible_regions)
         env_feedbacks = self.get_env_feedback(residential_regions, self._current_state["last_all_regions"], self._current_state["last_residential_region"])
 
-        feedback_text = f"After you action build {self.service_types[self._current_state['land_use_type']]} in {origin_action}, the environment has been changed:\n"
-        flag = False
+        feedback_text = ""
         for service in self.service_types[5:]:
             service_distance_decreases = []
             for region in env_feedbacks:
                 service_distance_decreases.append(env_feedbacks[region][service])
-            
-            if len(service_distance_decreases) > 0 and np.mean(service_distance_decreases) != 0: 
-                flag = True
-                feedback_text += f"Distance decrease to {service}: {round(np.mean(service_distance_decreases) * 100), 2}%\n"
-        if not flag:
-            feedback_text += "Nothing happend.\n"
-        feedback_text += "\n"
+            feedback_text += f"Distance decrease to {service}: {round(np.mean(service_distance_decreases) * 100, 2)}%\n"
     
         # get_observation'
         if self.env._stage == "done":
@@ -182,6 +178,9 @@ class UrbanEnvironment:
         info = {
             "data_text": data_text,
             "available_actions": available_options,
+            "won":0,
+            "service": 0,
+            "greenness": 0
         }
 
         done = self.env._stage == "done"
@@ -197,23 +196,18 @@ class UrbanEnvironment:
 
         final_obs = feedback_text + data_text
         
-        return final_obs, reward, done, False, info
+        return final_obs, reward, done, done, info
     
     def get_env_feedback(self, new_residential_regions, all_regions, residential_regions):
         feedbacks = {}
-
         for j, residential_region in new_residential_regions.iterrows():
             for service in self.service_types[5:]:
                 origin_service_distance = residential_regions[f'distance_to_{service}'][j]
                 new_service_distance = new_residential_regions[f'distance_to_{service}'][j]
                 if all_regions['service_idx'][j] not in feedbacks:
-                    feedbacks[all_regions['service_idx'][j]]={}
-
-                if np.isinf(origin_service_distance):
-                    if np.isinf(new_service_distance):
-                        feedbacks[all_regions['service_idx'][j]][service] = 0
-                    else:
-                        feedbacks[all_regions['service_idx'][j]][service] = 0
+                    feedbacks[all_regions['service_idx'][j]] = {
+                        service: (origin_service_distance - new_service_distance) / origin_service_distance
+                    }
                 else:
                     feedbacks[all_regions['service_idx'][j]][service] = (
                             (origin_service_distance - new_service_distance) / origin_service_distance)
@@ -253,19 +247,14 @@ class UrbanEnvironment:
         node_gdf2node_dict = {gdf_index: node for node, gdf_index in node_graph2gdf_dict.items()}
 
         feasible_regions = gdf[gdf['type'] == 1]
-        samples = []
+        distance_to_feasible_regions = []
         for j, fea_region in feasible_regions.iterrows():
-            area = round(feasible_regions.area[j] / 1_000_000, 4)
-            if area >= round(land_use_type['area'] / 1_000_000, 4):
-                samples.append([j])
-        # distance_to_feasible_regions = []
-        # for j, fea_region in feasible_regions.iterrows():
-        #     try:
-        #         distance_to_feasible_regions.append([j, nx.shortest_path_length(ir_sub_graph, target_residential_region, j, weight='weight')])
-        #     except nx.NetworkXNoPath:
-        #         distance_to_feasible_regions.append([j, np.inf])
+            try:
+                distance_to_feasible_regions.append([j, nx.shortest_path_length(ir_sub_graph, target_residential_region, j, weight='weight')])
+            except nx.NetworkXNoPath:
+                distance_to_feasible_regions.append([j, np.inf])
 
-        # samples = sorted(distance_to_feasible_regions, key=lambda x: x[1])
+        samples = sorted(distance_to_feasible_regions, key=lambda x: x[1])
 
         options = [all_regions.service_idx[sample[0]] for sample in samples]
         option_ids = [sample[0] for sample in samples]
@@ -306,6 +295,8 @@ class UrbanEnvironment:
         # get the options
         option_text = "[" + ", ".join([f"{all_regions['service_idx'][available_option_ids[i]]}" for i in range(len(available_option_ids))]) + "]"
         data_text = (f"{region_text}\n\n"
+                     f"Feasible regions to plan:\n"
+                     f"{option_text}\n\n"
                      f"The next service to be built:\n"
                      f"{land_use} (with {round(land_use_type['area'] / 1000000, 4)}km²)")
         answer_option_form = "\"" + "/".join([all_regions['service_idx'][available_option_ids[i]] for i in range(len(available_option_ids))]) + "\""
@@ -335,60 +326,29 @@ class UrbanEnvironment:
             else:
                 feasible_regions.at[i, "service_idx"] = service_idx_str
             all_regions.at[i, "service_idx"] = service_idx_str
-        # === 固定区域 ===
+
+        # observation preparation
         residential_region_texts = []
         for i, res_region in residential_regions.iterrows():
             area = residential_regions.area[i]
-            region_id = residential_regions.service_idx[i]
-            region_id_id = region_id.split(" ")[-1]
-            residential_region_texts.append(
-                f"ID: {region_id_id}:\n"
-                f"- area: {round(area / 1_000_000, 4)} km²"
-            )
+            residential_region_texts.append(f"{residential_regions.service_idx[i]}:\n"
+                                            f"- area: {round(area/1000000, 4)}km²")
+
+        feasible_region_texts = []
+        for i, feasible_region in feasible_regions.iterrows():
+            area = feasible_regions.area[i]
+            feasible_region_texts.append(f"{feasible_regions.service_idx[i]}:\n"
+                                         f"- area: {round(area/1000000, 4)}km²")
 
         service_region_texts = []
         for i, service_region in service_regions.iterrows():
             area = service_regions.area[i]
-            region_id = service_regions.service_idx[i]
-            region_id_id = region_id.split(" ")[-1]
-            service_region_texts.append(
-                f"ID: {region_id_id}:\n"
-                f"- area: {round(area / 1_000_000, 4)} km²"
-            )
+            service_region_texts.append(f"{service_regions.service_idx[i]}:\n"
+                                        f"- area: {round(area/1000000, 4)}km²")
 
-        # === 可变区域 ===
-        feasible_region_texts = []
-        for i, feasible_region in feasible_regions.iterrows():
-            area = feasible_regions.area[i]
-            region_id = feasible_regions.service_idx[i]
-            region_id_id = region_id.split(" ")[-1]
-            # 找到与该 feasible region 相连的所有邻居 region_id
-            connected_regions = [
-                all_regions.service_idx[u] for u, v in graph.edges(i, data=False)
-                if all_regions.service_idx[v] == region_id
-            ] + [
-                all_regions.service_idx[v] for u, v in graph.edges(i, data=False)
-                if all_regions.service_idx[u] == region_id
-            ]
-            connected_regions = list(set(connected_regions))  # 去重
-            
-            conn_str = ", ".join([f"{rid}" for rid in connected_regions])
-
-            feasible_region_texts.append(
-                f"ID: {region_id_id}:\n"
-                f"- area: {round(area / 1_000_000, 4)} km²\n"
-                f"- connected regions: {conn_str if conn_str else 'None'}"
-            )
-
-        # === 合并文本 ===
-        region_text = (
-            "Residential Regions\n" +
-            "\n".join(residential_region_texts) +
-            "\n\nService Regions\n" +
-            "\n".join(service_region_texts) +
-            "\n\nFeasible Regions\n" +
-            "\n".join(feasible_region_texts)
-        )
+        edges_str = [f"({all_regions.service_idx[u]}, {all_regions.service_idx[v]}, {round(d['weight'], 2)}m)" for u, v, d in graph.edges(data=True)]
+        adj_info_text = f"Connectivity of regions:\n[{', '.join(edges_str)}]"
+        region_text = "\n\n".join(feasible_region_texts + residential_region_texts + service_region_texts + [adj_info_text])
 
         return region_text, all_regions
     
@@ -398,6 +358,7 @@ class UrbanEnvironment:
         residential_regions = entity_dict[entity_dict['type'] == 4].copy()
         service_regions = entity_dict[entity_dict['type'].isin(list(range(5, 13)))].copy()
         feasible_regions = entity_dict[entity_dict['type'] == 1].copy()
+
         # QA: Topology
         # calculate distance to service
 
@@ -598,9 +559,3 @@ def urban_projection(actions: List[str]) -> Tuple[List[str], List[int]]:
             valids[i] = 0
 
     return actions, valids
-
-
-
-
-
-

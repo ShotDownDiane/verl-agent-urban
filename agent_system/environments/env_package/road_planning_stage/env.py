@@ -3,13 +3,18 @@ from .env_utils.utils import Config
 import copy
 from .urban import decision_making
 from .env_utils.utils import *
+import json
+import random
+from .. import utils
+
+root_dir = utils.get_root_dir()
 
 class RoadPlanningEnvironment:
     """
     Simulation environment for planning road connections.
     """
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, max_steps: int = 100):
         """
         Initialize the simulation environment.
 
@@ -17,6 +22,10 @@ class RoadPlanningEnvironment:
         """
         self.cfg = cfg
         self.env = RoadEnv(cfg)
+        # self.env.plot_and_save_gdf(
+        #     True,
+        #     f"/share/mas/zhangzhixiang/verl-agent-urban/agent_system/environments/env_package/road_planning_stage/saves/initial_map.svg"
+        # )
         self.connectivity = None
         self.NR = -1
         self.game_over = False
@@ -24,7 +33,37 @@ class RoadPlanningEnvironment:
         self.stage = 1
         self.available_roads = []
         self.fault_times = 0
+        self.max_steps = max_steps
 
+        # stage setting
+        self.step_index = 0
+        self.stage_step = 0
+        self.stage_size = 5
+        self.step_size_per_stage = 7
+        self.trajectory_history = []
+        self.reflection_history = []
+        self.stage_plans = []
+        self.final_score = None
+        self.reward_wights = {
+            "connect": 1.0,
+            "travel_cost": 1.0,
+            "road_cost": 1.0
+        }
+        self.weight_manager = utils.WeightManager(list(self.reward_wights.values()))
+        weight_values = self.weight_manager.get_weights()
+        self.reward_wights = {
+            "connect": weight_values[0],
+            "travel_cost": weight_values[1],
+            "road_cost": weight_values[2]
+        }
+        self.reward_scales ={ # 经验值，将stage reward变成-1-1之间
+            "connect": 30, 
+            "travel_cost": 600,
+            "road_cost": 20
+        }
+
+        with open(f"{root_dir}/agent_system/environments/env_package/road_planning_stage/Data/initial_plans.json", "r") as f:
+            self.init_plans = json.load(f)
 
     def _create_answer_option_forms(self) -> list:
         """
@@ -39,6 +78,26 @@ class RoadPlanningEnvironment:
         """
         Reset the environment to its initial state.
         """
+        if self.step_index > 0: # 表示不是第一次，需要更新weight
+            performance = [self.final_score["connect"]/self.reward_scales['connect'], self.final_score["travel_cost"]/self.reward_scales['travel_cost'], self.final_score["road_cost"]/self.reward_scales['road_cost']]
+            wights_values = self.weight_manager.update(performance)
+            self.reward_wights = {
+                "connect": wights_values[0],
+                "travel_cost": wights_values[1],
+                "road_cost": wights_values[2]
+            }
+        # Reset the stage environmen
+        self.step_index = 0
+        self.stage_step = 0
+        self.stage_size = 5
+        self.step_size_per_stage = 7
+        self.trajectory_history = []
+        self.reflection_history = []
+        self.stage_plans = []
+        self.final_score = None
+        self.fault_times = 0
+        self.stage_evaluation_infos = []
+        # Reset the base environment
         self.env.reset(seed=seed)
         self.game_over = False
         self.step_count = 0
@@ -46,9 +105,135 @@ class RoadPlanningEnvironment:
         text_obs = self.get_data_texts()
         self.last_observations = obs
         self.available_roads = [str(road_data['road_id']) for road_data in obs['available_roads']]
-        return text_obs, {"available_actions": self.available_roads, "text_obs": text_obs}
+        self.init_plan = random.choice(self.init_plans)
+        return text_obs, {"available_actions": self.available_roads, "text_obs": text_obs, "stage_plan": self.init_plan, "k": 0}
+    
+    def step(self, action):
+        """
+        Step function to take an action in the environment.
+        Converts LLM action to environment action and steps the base environment.
+        """
+        # 如果是reflection阶段，直接返回反思结果
+        self.step_index+=1
+        if (self.step_index % self.step_size_per_stage) == (self.step_size_per_stage - 2):
+            obs, reward, terminated, truncated, info = self.reflection_step(action)
+        # 如果是planning阶段，直接返回规划结果
+        elif self.step_index % self.step_size_per_stage == (self.step_size_per_stage - 1) and self.step_index != 0:
+            obs, reward, terminated, truncated, info = self.planning_step(action)
+        elif self.step_index % self.step_size_per_stage == 0 and self.step_index != 0:
+            print(f"planning:{action}")
+            self.stage_plans.append(action)
+            self.stage_step += 1
+            reward = self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            self._temp_action_infos[4]["stage_plan"] = action
+            self._temp_action_infos[4]["k"] = self.stage_step
+            obs, reward, terminated, truncated, info = self._temp_action_infos[0], reward, self._temp_action_infos[2], self._temp_action_infos[3], self._temp_action_infos[4] 
+        else:
+            obs, reward, terminated, truncated, info = self.action_step(action)
+            info["stage_plan"] = self.stage_plans[-1] if self.stage_plans else self.init_plan
+        
+        if terminated or truncated or (self.step_index >= self.max_steps):
+            # 进行最终评估
+            NR, AD, SC = self.get_metrics()
+            evaluation_info = {
+                "connect": -NR,
+                "travel_cost": -AD,
+                "road_cost": -SC
+            }
+            self.final_score = evaluation_info
+            reward += self.stage_reward_function(self.stage_evaluation_infos[-1]) if self.stage_evaluation_infos else 0
+            # 记录最终的评估信息
+            info["evaluation_info"] = evaluation_info
+            for key, value in self.reward_wights.items():
+                info["weight_"+key] = value
+        
+        return obs, reward, terminated, truncated, info
+    
+    def get_reflection_obs(self) -> str:
+        """
+        Implements s_ref^{(k)} = Reflection(s_ref^{<k}, tau^{(k)}, R_stage^{(k)})
+        """
+        # Gather history
+        Tk = self.stage_step * self.step_size_per_stage
+        Tk_plus_1 = (self.stage_step + 1) * self.step_size_per_stage
+        past_reflections = self.reflection_history[:self.stage_step]  # s_ref^{<k}
+        print(f"Tk: {Tk}, Tk_plus_1: {Tk_plus_1}")
+        print(self.trajectory_history)
+        print("*" * 20)
+        stage_trajectory = self.trajectory_history[Tk:Tk_plus_1]      # τ^{(k)}
+        NR, AD, SC = self.get_metrics()     # R_stage^{(k)}
+        previous_evaluation = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": "none", "travel_cost":"none", "road_cost":"none"}  # R_stage^{(k)}
+        evaluation_info = {
+            "connect": -NR,
+            "travel_cost": -AD.round(3),
+            "road_cost": -SC.round(3)
+        }
+        changes= {
+            "connect": str(previous_evaluation["connect"]) + " -> " + str(evaluation_info["connect"]),
+            "travel_cost": str(previous_evaluation["travel_cost"]) + " -> " + str(evaluation_info["travel_cost"]),
+            "road_cost": str(previous_evaluation["road_cost"]) + " -> " + str(evaluation_info["road_cost"])
+        }
 
-    def step(self, action) -> dict:
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in evaluation_info.items()
+        )
+        # 记录变化
+        evaluation_summary += "\nChanges: " + ", ".join(
+            f"{key}: {changes[key]}" for key in changes
+        )
+  
+        self.stage_evaluation_infos.append(evaluation_info)
+
+        # Format natural language input
+
+        reflection_prompt = (
+            f"Stage {self.stage_step} has ended.\n"
+            f"Stage evaluation summary: {evaluation_summary}\n"
+        )
+        if past_reflections:
+            reflection_prompt += "Previous reflections:\n" + "\n".join(past_reflections)
+
+        return reflection_prompt
+
+    def get_stage_plan_obs(self) -> str:
+        """
+        Implements g^{(k+1)} = Plan(g^{(1)}, s_ref^{(<=k)}, R_stage^{(k)})
+        """
+        g_1 = self.init_plan                       # g^{(1)}
+        reflection_history = self.reflection_history
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        evaluation_summary = ", ".join(
+            f"{key}: {value:.3f}" for key, value in previous_reward.items()
+        )
+        # Format natural language input
+        planning_prompt = (
+            f"You are now entering stage {self.stage_step+1}.\n"
+            f"Previous reflections:\n" + "\n".join(reflection_history) + "\n"
+            f"Last stage reward summary: {evaluation_summary}\n"
+        )
+        return planning_prompt
+    
+    def stage_reward_function(self, evaluation_info):
+        reward = 0 # 要全部变成+
+        reward += self.reward_wights["connect"] * (evaluation_info["connect"]/ self.reward_scales["connect"])  # 连接的区域数
+        reward += self.reward_wights["travel_cost"] * (evaluation_info["travel_cost"]/ self.reward_scales["travel_cost"])  # 平均距离
+        reward += self.reward_wights["road_cost"] * evaluation_info["road_cost"] / self.reward_scales["road_cost"]  # 道路成本
+        return reward
+
+    def reflection_step(self, llm_action):
+        self.trajectory_history.append(llm_action)
+        self._temp_action_infos=self.action_step(llm_action) # 暂时存起来，等reflection阶段结束后再返回
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        return self.get_reflection_obs(), self._temp_action_infos[1], False, False, {"is_reflex": True, "initial_plan": self.init_plan, "k": self.stage_step, "benefit_info": previous_reward}
+    
+    def planning_step(self, llm_action):
+        print(f"reflextion:{llm_action}")
+        self.reflection_history.append(llm_action)
+        previous_plans_text = "No previous plan" if len(self.stage_plans) == 0 else ",".join(self.stage_plans)
+        previous_reward = self.stage_evaluation_infos[-1] if self.stage_evaluation_infos else {"connect": 0, "travel_cost": 0, "road_cost": 0}  # R_stage^{(k)}
+        return self.get_stage_plan_obs(), 0, False, False, {"is_plan": True, "initial_plan": self.init_plan, "previous_plans": previous_plans_text,"k": self.stage_step, "benefit_info": previous_reward}
+
+    def action_step(self, action) -> dict:
         """
         Take an environment step based on the decision and provide feedback.
 
@@ -56,6 +241,7 @@ class RoadPlanningEnvironment:
         :param decision: Decision string provided by the agent.
         :return: Environment feedback as a dictionary.
         """
+
         last_available_roads = [str(road_data['road_id']) for road_data in self.last_observations['available_roads']]
         last_unconnected_regions = len(self.last_observations.get('unconnected_regions', []))
         last_avgdist = self.last_observations['avgdist']
@@ -63,6 +249,7 @@ class RoadPlanningEnvironment:
 
         # Parse decision to get the selected road id; default to first available if parsing fails
         selected_road_id = self._parse_decision(action)
+        self.trajectory_history.append(action)
         if selected_road_id not in last_available_roads:
             if self.fault_times < 1:
                 self.fault_times += 1
@@ -131,9 +318,12 @@ class RoadPlanningEnvironment:
             "num_roads": NR,
             "cost": SC,
             "available_actions": [str(road_data) for road_data in next_available_roads],
+            "k": self.stage_step
         }
 
         return text_obs, reward, done, False, info # False for truncated as not used in this context
+    
+
 
     def _parse_decision(self, decision: str) -> int:
         """
@@ -325,7 +515,7 @@ class RoadPlanningEnvironment:
 
         # Construct data text
         
-        data_text = f"We are at stage {stage}.\n\n"
+        data_text = f"We are at phase {stage}.\n\n"
         if stage == 2:
             data_text += "Connected regions:\n\n"
             for region in connected_regions:
@@ -600,7 +790,7 @@ class RoadPlanningEnvironment:
         Calculate and return the number of road segments, average distance, and sum of costs.
         :return: Tuple containing NR, AD, and SC."
         """
-        NR = self.NR
+        NR = len(self.env._mg.road_edges)
         AD = self.env._mg.get_f2f_avgdist()
         SC = self._get_sum_of_costs()
         return NR, AD, SC
@@ -699,8 +889,10 @@ def build_road_envs(
     slum_name = 'CapeTown1'
     root_dir = '/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/logs'
     cfg = Config('demo', slum_name, seed, False, root_dir)
+    max_steps = env_kwargs.get("max_steps", 1000) if env_kwargs else 1000
     env_kwargs = {
-        "cfg": cfg
+        "cfg": cfg,
+        "max_steps": max_steps,
     }
     return RoadMultiProcEnv(
         seed=seed,

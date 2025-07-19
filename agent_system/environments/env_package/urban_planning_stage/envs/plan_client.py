@@ -980,8 +980,8 @@ class PlanClient(object):
                     'utility': utility_reward}
             life_circle_10min_all = np.count_nonzero(
                 public_service_distance * self._cell_edge_length <= 500, axis=0) / public_service_distance.shape[0]
-            for index, service_name in enumerate(city_config.PUBLIC_SERVICES):
-                info[service_name] = life_circle_10min_all[index]
+            # for index, service_name in enumerate(city_config.PUBLIC_SERVICES):
+            #     info[service_name] = life_circle_10min_all[index]
             return reward, info
         else:
             return 0.0, dict()

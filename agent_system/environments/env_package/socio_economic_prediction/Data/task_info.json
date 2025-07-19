@@ -1,7 +1,0 @@
-{
-  "task_description": "You are tasked with predicting urban indicators—specifically, the GDP and population—of Guangzhou for the next years. Historical data for the GDP and population of the target region and its nearby regions will be provided. Additionally, an example region with its GDP and population records for previous years and following years will be included for reference.",
-  "data_schema": "- gdp_in_previous_years: The GDP (in millions of USD) of a region in past years.\n- population_in_previous_years: The population of a region in past years.\n- connectivity: A list of tuples in the format (region_1, region_2, distance), defining undirected edges between regions with the specified distance in m.",
-  "domain_knowledge": "- You need to analyze the time-series data of GDP and population, then discover any potential patterns.\n- You need to consider the spatial correlation among neighboring regions, where closer regions may exhibit similar patterns to the target region.\n- Use your reasoning skill to solve this problem. DO NOT write any code or algorithms.",
-  "task_target": "predict the most likely GDP and population for the target region in the next years.",
-  "task_output_type": "prediction"
-}

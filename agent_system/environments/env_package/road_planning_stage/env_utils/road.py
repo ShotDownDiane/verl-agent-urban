@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 # from urban_planning.envs.plan_client import PlanClient
 from .my_graph import MyGraph
 from .utils import Config
+from ...utils import get_root_dir
 
 
 
@@ -35,9 +36,13 @@ class InfeasibleActionError(ValueError):
 
 import sys
 from . import my_graph
+import os
+
 sys.modules['my_graph'] = my_graph
+
+root_dir = get_root_dir()
 def load_graph(slum):
-    with open("/home/zhangwentao/myspace/verl-agent-urban/agent_system/environments/env_package/road_planning/Data/{}.mg".format(slum), 'rb') as mgfile:
+    with open(f"{root_dir}/agent_system/environments/env_package/road_planning/Data/{slum}.mg", 'rb') as mgfile:
         mg = pickle.loads(mgfile.read())
         mg.define_roads()
         mg.define_interior_parcels()
@@ -64,7 +69,6 @@ def reward_info_function(mg: MyGraph, name: Text,
         The RL reward.
         Info dictionary.
     """
-
     travel_distance = travel_distance_weight * mg.travel_distance()
     road_cost = road_cost_weight * mg.road_cost()
     connect_reward = mg.connected_ration()
@@ -357,7 +361,7 @@ class RoadEnv:
                     self._total_road_steps * self.build_ration):
                 self.transition_stage()
 
-        reward, info = self.get_reward_info()
+        reward, info = self.get_reward_info() 
         if self._stage == 'done':
             self.save_step_data()
 

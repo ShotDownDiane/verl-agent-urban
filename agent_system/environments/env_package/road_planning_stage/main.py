@@ -17,11 +17,6 @@ sys.path.append(os.path.join(cwd, 'UST_tasks/road_planning/env_utils'))
 
 class RoadPlanningSimulation:
     def __init__(self, llm_path_or_name, batch_size, slum_name, seed, tmp, root_dir, use_reflection):
-        llm_name = llm_path_or_name.split("/")[-1]
-        self.use_reflection = use_reflection
-        self.llm_name = llm_name
-        self.llm_path_or_name = llm_path_or_name
-        self.batch_size = batch_size
         self.slum_name = slum_name
         self.seed = seed
         self.tmp = tmp
@@ -34,42 +29,11 @@ class RoadPlanningSimulation:
         self.env = RoadPlanningEnvironment(self.cfg)
         self.llm_agent = self.create_llm_agent(use_reflection)
 
-    def create_llm_agent(self, use_reflection):
-        """Initialize and return the language model agent."""
-        task_info = load_json("./UST_tasks/road_planning/Data/task_info.json")
-        llm_agent = LLM(self.llm_path_or_name, batch_size=self.batch_size, task_info=task_info, use_reflection=use_reflection)
-
-        return llm_agent
-
     def run(self):
-        """Run the road planning simulation."""
-        wandb.init(
-            project="USTBench-Road-Planning",
-            group=f"{self.llm_name}{'-w/o reflection' if not self.use_reflection else ''}",
-            name="Examination"
-        )
-
-        game_over = False
-        game_start = True
-        history = []
-        os.makedirs("./UST_tasks/road_planning/History/", exist_ok=True)
-
-        while not game_over:
-            import pdb
-            pdb.set_trace()  # Debugging breakpoint
-            game_over = self.env.step(self.llm_agent, game_start, history)
-            game_start = False
-            dump_json(history, f"./UST_tasks/road_planning/History/{self.llm_name}.json")
-        
-        ## Number of road segments (NR), average distance (AD), sum of costs (SC)
-        NR, AD, SC = self.env.get_metrics()
-        wandb.log({
-            "number_of_road_segments": NR,
-            "average_distance": AD,
-            "sum_of_costs": SC
-        })
-
-        wandb.finish()
+        """
+        Run the road planning simulation.
+        """
+        self.env.plot_and_save_gdf
 
 def main(llm_path_or_name, batch_size, use_reflection, slum_name, seed=1,
          tmp=False, root_dir='./USTBench/UST_tasks/road_planning/logs'):

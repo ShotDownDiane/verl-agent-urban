@@ -229,10 +229,14 @@ class TrajectoryCollector:
         effective_batch = []
         for bs in range(batch_size):
             # sum the rewards for each data in total_batch_list[bs]
+            # 这里的目的是给每个数据添加一个episode_outcome和episode_rewards，作为reward
             for data in total_batch_list[bs]:
-                assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
+                _traj_uid1 = traj_uid[bs].split("::")[0]
+                _traj_uid2 = data['traj_uid'].split("::")[0]
+                assert _traj_uid1 == _traj_uid2, "data is not from the same trajectory"
                 if data['active_masks']:
                     # episode_rewards
+                    data['episode_outcome'] = episode_rewards[bs] #
                     data['episode_rewards'] = episode_rewards[bs]
                     data['episode_rewards_mean'] = episode_rewards_mean
                     data['episode_rewards_min'] = episode_rewards_min
@@ -253,7 +257,7 @@ class TrajectoryCollector:
             data=collate_fn(effective_batch)
         )
         return gen_batch_output
-
+    
     def vanilla_multi_turn_loop(
             self,
             gen_batch: DataProto, 
@@ -379,6 +383,149 @@ class TrajectoryCollector:
                     )
         
         return total_batch_list, episode_rewards, episode_lengths, success, traj_uid
+
+    def stage_multi_turn_loop(
+            self,
+            gen_batch: DataProto, 
+            actor_rollout_wg, 
+            envs: EnvironmentManagerBase,
+            ) -> DataProto:
+        """
+        Collects trajectories through parallel agent-environment agent_loop.
+        Parameters:
+            gen_batch (DataProto): Initial batch with prompts to start the agent_loop
+            actor_rollout_wg (WorkerGroup): Worker group containing the actor model for policy decisions
+            envs (EnvironmentManagerBase): Environment manager containing parallel environment instances
+        
+        Returns:
+            total_batch_list (List[Dict]): List of trajectory data for each environment
+            episode_rewards (np.ndarray): Total rewards for each environment
+            episode_lengths (np.ndarray): Total steps for each environment
+            success (Dict[str, np.ndarray]): Success samples for each environment
+            traj_uid (np.ndarray): Trajectory unique identifiers
+        """
+        # Initial observations from the environment
+        obs, infos = envs.reset()
+
+        # Initialize trajectory collection
+        lenght_obs = len(obs['text']) if obs['text'] is not None else len(obs['image'])
+        if len(gen_batch.batch) != lenght_obs and self.config.env.rollout.n > 0:
+            gen_batch = gen_batch.repeat(repeat_times=self.config.env.rollout.n, interleave=True)
+        assert len(gen_batch.batch) == lenght_obs, f"gen_batch size {len(gen_batch.batch)} does not match obs size {lenght_obs}"
+
+        batch_size = len(gen_batch.batch['input_ids'])
+        batch_output = None
+        
+        if self.config.env.rollout.n > 0: # env grouping
+            uid_batch = []
+            for i in range(batch_size):
+                if i % self.config.env.rollout.n == 0:
+                    uid = str(uuid.uuid4())
+                uid_batch.append(uid)
+            uid_batch = np.array(uid_batch, dtype=object)
+        else: # no env grouping, set all to the same uid
+            uid = str(uuid.uuid4())
+            uid_batch = np.array([uid for _ in range(len(gen_batch.batch))], dtype=object)
+        is_done = np.zeros(batch_size, dtype=bool)
+        traj_uid = np.array([str(uuid.uuid4()) for _ in range(batch_size)], dtype=object)
+        total_batch_list = [[] for _ in range(batch_size)]
+        total_infos = [[] for _ in range(batch_size)]
+        episode_lengths = np.zeros(batch_size, dtype=np.int32)
+        episode_rewards = np.zeros(batch_size, dtype=np.float32)
+        stage_rewards_temp = np.zeros(batch_size,dtype=np.float32)
+        stage_inner_size = self.config.data.get("stage_inner_size", None)
+        # Trajectory collection loop
+        for _step in range(self.config.env.max_steps):
+            active_masks = np.logical_not(is_done)
+
+            batch = self.preprocess_batch(gen_batch=gen_batch, obs=obs)
+
+            batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
+            non_tensor_batch_keys_to_pop = ["raw_prompt_ids"]
+            if "multi_modal_data" in batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("multi_modal_data")
+            if "raw_prompt" in batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("raw_prompt")
+            if "tools_kwargs" in batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("tools_kwargs")
+            batch_input = batch.pop(
+                batch_keys=batch_keys_to_pop,
+                non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
+            )
+
+            batch_input.meta_info = gen_batch.meta_info
+
+            batch_output = actor_rollout_wg.generate_sequences(batch_input)
+            stage_index = _step // stage_inner_size
+
+            batch.non_tensor_batch['uid'] = uid_batch
+            batch.non_tensor_batch['traj_uid'] = traj_uid+"::"+str(stage_index) # add stage index to traj_uid, make it unique across stages
+
+            batch = batch.union(batch_output)
+            
+            text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
+            
+            next_obs, rewards, dones, infos = envs.step(text_actions)
+            
+            if len(rewards.shape) == 2:
+                rewards = rewards.squeeze(1)
+            if len(dones.shape) == 2:
+                # dones is numpy, delete a dimension
+                dones = dones.squeeze(1)
+
+            if 'is_action_valid' in infos[0]:
+                batch.non_tensor_batch['is_action_valid'] = np.array([info['is_action_valid'] for info in infos], dtype=bool)
+            else:
+                batch.non_tensor_batch['is_action_valid'] = np.ones(batch_size, dtype=bool)
+
+            episode_rewards += torch_to_numpy(rewards) * torch_to_numpy(active_masks)
+            episode_lengths[active_masks] += 1
+
+            assert len(rewards) == batch_size, f"env should return rewards for all environments, got {len(rewards)} rewards for {batch_size} environments"
+            batch.non_tensor_batch['rewards'] = torch_to_numpy(rewards, is_object=True)
+            batch.non_tensor_batch['active_masks'] = torch_to_numpy(active_masks, is_object=True)
+
+            # Create stage reward tensor, only assign rewards for active environments
+            current_rewards = torch_to_numpy(rewards) * torch_to_numpy(active_masks)
+            
+            # update all rewards 
+            batch.non_tensor_batch['rewards'] = current_rewards
+
+            # only update stage rewards for active environments
+            # if stage_inner_size is not None and (_step % stage_inner_size) == stage_inner_size-1:
+            #     batch.non_tensor_batch['rewards'] = current_rewards
+            # elif _step == self.config.env.max_steps - 1:
+            #     batch.non_tensor_batch['rewards'] = current_rewards
+            # else:
+            #     batch.non_tensor_batch['rewards'] = stage_rewards_temp
+
+
+            # Update episode lengths for active environments
+            batch_list: list[dict] = to_list_of_dict(batch)
+
+            for i in range(batch_size):
+                total_batch_list[i].append(batch_list[i])
+                total_infos[i].append(infos[i])
+
+            # Update done states
+            is_done = np.logical_or(is_done, dones)
+                
+            # Update observations for next step
+            obs = next_obs
+
+            # Break if all environments are done
+            if is_done.all():
+                break
+        
+        
+        success: Dict[str, np.ndarray] = envs.success_evaluator(
+                    total_infos=total_infos,
+                    total_batch_list=total_batch_list,
+                    episode_rewards=episode_rewards, 
+                    episode_lengths=episode_lengths,
+                    )
+
+        return total_batch_list, episode_rewards, episode_lengths, success, traj_uid
     
     def dynamic_multi_turn_loop(
             self,
@@ -468,6 +615,14 @@ class TrajectoryCollector:
             # Dynamic Sampling (for DAPO and Dynamic GiGPO)
             total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid = \
                 self.dynamic_multi_turn_loop(
+                gen_batch=gen_batch,
+                actor_rollout_wg=actor_rollout_wg,
+                envs=envs,
+            )
+        elif self.config.algorithm.reward_stage and is_train:
+            print("Using stage multi-turn loop for training.")
+            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid = \
+                self.stage_multi_turn_loop(
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
                 envs=envs,

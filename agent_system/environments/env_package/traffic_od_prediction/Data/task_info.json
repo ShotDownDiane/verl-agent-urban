@@ -1,7 +1,0 @@
-{
-  "task_description": "You are tasked with predicting urban origin-destination traffic flow in New York, USA. You will be provided with historical traffic flow data from the past 3 days and the most recent 1 hour for a target region and its nearby regions, along with their connectivity information.",
-  "data_schema": "- traffic_in_flow: Time-series of vehicles arriving in the target region within the last 1 hour at 5-minute intervals.\n- traffic_out_flow: Time-series of vehicles departing the target region within the last 1 hour at 5-minute intervals.\n- traffic_in_flow_past_3_days: Time-series of vehicles arriving in the target region over the past 3 days at 1-hour intervals.\n- traffic_out_flow_past_3_days: Time-series of vehicles departing the target region over the past 3 days at 1-hour intervals.\n- connectivity: A list of tuples in the format (region_1, region_2, distance), defining undirected edges between regions with the specified distance in m.",
-  "domain_knowledge": "- You need to analyze the time-series data of traffic in-flow and out-flow across regions, then discover any potential patterns.\n- You need to consider the spatial correlation among neighboring regions, where closer regions may exhibit similar patterns to the target region.\n- Use your reasoning skill to solve this problem. DO NOT write any code or algorithms.",
-  "task_target": "predict the most likely traffic in-flow and out-flow numbers for the target region in the next 1 hour (12 time steps).",
-  "task_output_type": "prediction"
-}
