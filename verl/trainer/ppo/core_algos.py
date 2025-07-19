@@ -119,30 +119,7 @@ def compute_grpo_outcome_advantage(
     norm_adv_by_std_in_grpo: str = True,
     compute_mean_std_cross_all_data: bool = True,
 ):
-    """
-    Compute advantage for GRPO, operating only on Outcome reward
-    (with only one scalar reward for each response).
-    Args:
-        token_level_rewards: `(torch.Tensor)`
-            shape is (bs, response_length)
-        response_mask: `(torch.Tensor)`
-            shape is (bs, response_length)
-        norm_adv_by_std_in_grpo: (bool)
-            whether to scale the GRPO advantage.
-            If True, the advantage is scaled by the std, as in the original GRPO.
-            If False, the advantage is not scaled, as in Dr.GRPO (https://arxiv.org/abs/2503.20783).
-        compute_mean_std_cross_all_data: bool
-            If True (more stable), the mean and std are computed across all data in the batch. 
-            If False (i.e., standard episode-level adv), the mean and std are computed across N trajectories.
-
-    Returns:
-        advantages: `(torch.Tensor)`
-            shape is (bs, response_length)
-        Returns: `(torch.Tensor)`
-            shape is (bs, response_length)
-    """
     scores = token_level_rewards.sum(dim=-1)
-
     id2score = defaultdict(list)
     id2mean = {}
     id2std = {}
@@ -170,8 +147,86 @@ def compute_grpo_outcome_advantage(
             else:
                 scores[i] = scores[i] - id2mean[index[i]]
         scores = scores.unsqueeze(-1) * response_mask
-
     return scores, scores
+
+# NOTE(sgm): this implementation only consider outcome supervision, where the reward is a scalar.
+def compute_sgrpo_outcome_advantage(
+    token_level_rewards: torch.Tensor,
+    stage_rewards: torch.Tensor,
+    response_mask: torch.Tensor,
+    index: np.ndarray,
+    traj_index: np.ndarray,
+    epsilon: float = 1e-6,
+    norm_adv_by_std_in_grpo: str = True,
+    compute_mean_std_cross_all_data: bool = True,
+):
+    """
+    Compute advantage for GRPO, operating only on Outcome reward
+    (with only one scalar reward for each response).
+    Args:
+        token_level_rewards: `(torch.Tensor)`
+            shape is (bs, response_length)
+        response_mask: `(torch.Tensor)`
+            shape is (bs, response_length)
+        norm_adv_by_std_in_grpo: (bool)
+            whether to scale the GRPO advantage.
+            If True, the advantage is scaled by the std, as in the original GRPO.
+            If False, the advantage is not scaled, as in Dr.GRPO (https://arxiv.org/abs/2503.20783).
+        compute_mean_std_cross_all_data: bool
+            If True (more stable), the mean and std are computed across all data in the batch. 
+            If False (i.e., standard episode-level adv), the mean and std are computed across N trajectories.
+
+    Returns:
+        advantages: `(torch.Tensor)`
+            shape is (bs, response_length)
+        Returns: `(torch.Tensor)`
+            shape is (bs, response_length)
+    """
+
+    # print(token_level_rewards.shape)# [64,1024]
+    # print(stage_rewards.shape)#[64]
+    print("STAGE REWARDS:*************************")
+    print(stage_rewards[:5])#[对应step的stage returns]
+    # scores = token_level_rewards.sum(dim=-1)
+    scores = stage_rewards  # Use stage rewards directly as scores 
+    id2score = defaultdict(list)
+    id2mean = {}
+    id2std = {}
+    seen_pairs = set()
+    with torch.no_grad():
+        bsz = scores.shape[0]
+        for i in range(bsz):
+            if (index[i], traj_index[i]) in seen_pairs:
+                continue
+            _id = index[i] + str("::") + traj_index[i].split("::")[-1]  # 在将原本的index group 变成index+stage group
+            id2score[_id].append(scores[i])
+            if not compute_mean_std_cross_all_data:
+                seen_pairs.add((index[i], traj_index[i]))
+        for idx in id2score:
+            if len(id2score[idx]) == 1:
+                id2mean[idx] = torch.tensor(0.0)
+                id2std[idx] = torch.tensor(1.0)
+            elif len(id2score[idx]) > 1:
+                id2mean[idx] = torch.mean(torch.tensor(id2score[idx]))
+                id2std[idx] = torch.std(torch.tensor([id2score[idx]]))
+            else:
+                raise ValueError(f"no score in prompt index: {idx}")
+        for i in range(bsz): # 计算score的时候使用新的id计算advantage
+            _id = index[i] + str("::") + traj_index[i].split("::")[-1]  # 在将原本的index group 变成index+stage group
+            if norm_adv_by_std_in_grpo:
+                scores[i] = (scores[i] - id2mean[_id]) / (id2std[_id] + epsilon)
+            else:
+                scores[i] = scores[i] - id2mean[_id]
+        
+        scores = scores.unsqueeze(-1) * response_mask
+        returns = stage_rewards.unsqueeze(-1) * response_mask  # Use stage rewards as returns
+    print("SGRPO scores:*************************")
+    print(index[:5])
+    print(traj_index[:5])
+    print(response_mask)
+    print(scores[:5])
+    print(scores.shape)
+    return scores, returns
 
 
 def compute_grpo_passk_outcome_advantage(

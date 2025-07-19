@@ -136,6 +136,9 @@ class TaskRunner:
         if reward_manager_name == 'episode':
             from agent_system.reward_manager.episode import EpisodeRewardManager
             reward_manager_cls = EpisodeRewardManager
+        elif reward_manager_name == 'stage':
+            from agent_system.reward_manager.episode import EpisodeRewardManager
+            reward_manager_cls = EpisodeRewardManager
         else:
             raise NotImplementedError
 
