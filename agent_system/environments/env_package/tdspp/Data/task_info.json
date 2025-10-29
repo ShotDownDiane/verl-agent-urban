@@ -1,0 +1,14 @@
+{
+    "problem_name": "Time-Dependent Shortest Path Problem (TDSPP)",
+    "description": "在时变图中寻找从起点到终点的最短时间路径",
+    "action_format": "node_X 或 move_to_X",
+    "observation_format": "文本描述当前状态",
+    "reward_structure": "到达目标奖励 + 时间惩罚 + 无效动作惩罚",
+    "termination_conditions": ["到达目标", "超过最大步数", "时间超限"],
+    "key_features": [
+        "时变边权重",
+        "FIFO性质保证",
+        "网格图结构",
+        "分段常数时间函数"
+    ]
+}

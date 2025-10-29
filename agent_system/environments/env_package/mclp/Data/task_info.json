@@ -1,0 +1,11 @@
+{
+  "task_description": "You are solving the Maximum Coverage Location Problem (MCLP). Select a subset of facility locations to maximize the total covered demand while staying within budget constraints.",
+  "data_schema": "- Demand points with coordinates and demand values\n- Facility candidates with coordinates and construction costs\n- Coverage radius: facilities cover demands within this distance\n- Budget constraint",
+  "domain_knowledge": "Prioritize facilities with high coverage/cost ratio. Consider diminishing returns - later selections should cover previously uncovered demand points. Balance between covering many points vs. high-demand points.",
+  "task_target": "maximize total covered demand subject to budget constraint",
+  "action_space": "Select one facility from available options in format 'facility_X' or 'select_X'",
+  "task_output_type": "decision"
+}
+
+
+

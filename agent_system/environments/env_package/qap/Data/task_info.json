@@ -1,0 +1,8 @@
+{
+  "task_description": "You are solving the Quadratic Assignment Problem (QAP). Given n facilities and n locations with a flow matrix F and distance matrix D, assign each facility to a unique location to minimize total cost. The total cost is calculated as the sum of flow[i][j] * distance[assigned[i]][assigned[j]] for all facility pairs.",
+  "data_schema": "- Flow matrix F[i][j]: interaction intensity between facility i and j\n- Distance matrix D[k][l]: distance between location k and l\n- Current assignments: mapping of facilities to locations\n- Available facilities: list of unassigned facilities\n- Available locations: list of unassigned locations",
+  "domain_knowledge": "Assign facilities with high flow to nearby locations. Consider the global impact of each assignment on the total cost. High-flow facility pairs should be placed at locations with small distances between them.",
+  "task_target": "minimize the total cost sum(F[i][j] * D[assigned[i]][assigned[j]]) for all facility pairs",
+  "action_space": "Select one (facility, location) pair from available options in format 'facility_X -> location_Y' or 'X -> Y'",
+  "task_output_type": "decision"
+}

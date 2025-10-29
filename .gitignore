@@ -1,4 +1,8 @@
 **/Data
+# 例外：允许跟踪env_package下qap, mclp, tdspp的Data目录
+!agent_system/environments/env_package/qap/Data/
+!agent_system/environments/env_package/mclp/Data/
+!agent_system/environments/env_package/tdspp/Data/
 **/*.pt
 **/checkpoints
 **/wget-log
@@ -10,6 +14,10 @@
 **/wandb
 **/*.pkl
 **/*.json
+# 例外：允许跟踪env_package下qap, mclp, tdspp的Data目录中的json文件
+!agent_system/environments/env_package/qap/Data/*.json
+!agent_system/environments/env_package/mclp/Data/*.json
+!agent_system/environments/env_package/tdspp/Data/*.json
 **/swanlab
 **/logs
 **/History
@@ -138,5 +146,6 @@ outputs
 data/
 .tmp
 *ports
+!CO/data/
 
 agent_system/environments/env_package/question_answering/Data/urban_planning/planning_QA.json
